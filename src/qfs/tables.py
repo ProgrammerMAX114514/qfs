@@ -1,0 +1,326 @@
+"""SQLite hash-table persistence with explicit src/dst roles."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+import uuid
+from collections.abc import Iterable
+from pathlib import Path
+
+from qfs import __version__
+from qfs.errors import QfsError, RootError, TableError
+from qfs.exclude import ExcludeRules
+from qfs.fs import (
+    api_path,
+    atomic_replace,
+    ensure_state_subdir,
+    fsync_path,
+    make_path_key,
+    state_dir,
+    validate_rel_path,
+)
+from qfs.models import Entry, EntryKind, HashSnapshot, Role
+
+SCHEMA_VERSION = 1
+_ROLE_FILES = {
+    Role.SRC: "hashes-src.sqlite3",
+    Role.DST: "hashes-dst.sqlite3",
+}
+
+_SCHEMA_SQL = """
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE entries (
+    path_key TEXT PRIMARY KEY,
+    rel_path TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('file', 'dir', 'special')),
+    size INTEGER,
+    mtime_ns INTEGER,
+    digest BLOB
+);
+"""
+
+
+def table_path(root: Path, role: Role) -> Path:
+    return state_dir(root, create=False) / _ROLE_FILES[role]
+
+
+def temp_table_path(root: Path) -> Path:
+    tmp_dir = ensure_state_subdir(root, "tmp")
+    return tmp_dir / f"hashes-{uuid.uuid4().hex}.sqlite3"
+
+
+def _validate_entry_for_write(entry: Entry) -> None:
+    validate_rel_path(entry.rel_path)
+    if entry.rel_path == ".qfs" or entry.rel_path.startswith(".qfs/"):
+        raise TableError(f"保留路径不得写入哈希表：{entry.rel_path}")
+    if entry.path_key != make_path_key(entry.rel_path):
+        raise TableError(f"路径键与相对路径不一致：{entry.rel_path}")
+    if entry.kind is EntryKind.FILE:
+        if entry.size is None or entry.size < 0 or entry.mtime_ns is None:
+            raise TableError(f"文件条目不完整：{entry.rel_path}")
+        if entry.digest is None or len(entry.digest) != 32:
+            raise TableError(f"文件摘要无效：{entry.rel_path}")
+    elif entry.kind in (EntryKind.DIR, EntryKind.SPECIAL):
+        if entry.digest is not None:
+            raise TableError(f"非普通文件不应带有摘要：{entry.rel_path}")
+    else:
+        raise TableError(f"未知条目类型：{entry.kind}")
+
+
+def _insert_rows(conn: sqlite3.Connection, entries: Iterable[Entry]) -> None:
+    rows = []
+    for entry in entries:
+        _validate_entry_for_write(entry)
+        rows.append(
+            (
+                entry.path_key,
+                entry.rel_path,
+                entry.kind.value,
+                entry.size,
+                entry.mtime_ns,
+                entry.digest,
+            )
+        )
+    conn.executemany(
+        "INSERT OR REPLACE INTO entries"
+        " (path_key, rel_path, kind, size, mtime_ns, digest)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+
+def write_snapshot(
+    root: Path,
+    role: Role,
+    rules: ExcludeRules,
+    entries: dict[str, Entry],
+) -> int:
+    """Atomically replace one role's hash table with a complete snapshot."""
+    created_ns = time.time_ns()
+    final = table_path(root, role) if _table_file_exists(root, role) else None
+    if final is None:
+        final = state_dir(root, create=True) / _ROLE_FILES[role]
+    tmp = temp_table_path(root)
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(tmp))
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.executescript(_SCHEMA_SQL)
+        meta_rows = [
+            ("schema_version", str(SCHEMA_VERSION)),
+            ("role", role.value),
+            ("qfs_version", __version__),
+            ("created_ns", str(created_ns)),
+            ("rules_json", rules.canonical_json),
+            ("rules_sha256", rules.digest),
+        ]
+        conn.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", meta_rows)
+        _insert_rows(conn, entries.values())
+        conn.commit()
+        conn.close()
+        conn = None
+        fsync_path(tmp)
+        atomic_replace(tmp, final)
+        return created_ns
+    except (sqlite3.Error, OSError, QfsError) as exc:
+        if conn is not None:
+            conn.close()
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if isinstance(exc, QfsError):
+            raise
+        raise TableError(f"写入哈希表失败：{exc}") from exc
+
+
+def table_exists(root: Path, role: Role) -> bool:
+    """Return whether the role table exists, without creating any directory."""
+    return _table_file_exists(root, role)
+
+
+def _table_file_exists(root: Path, role: Role) -> bool:
+    try:
+        return table_path(root, role).is_file()
+    except RootError:
+        return False
+
+
+def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSnapshot:
+    path = table_path(root, role)
+    if not path.exists():
+        suffix = f"；{hint}" if hint else ""
+        raise TableError(f"缺少 {role.value} 角色哈希表：{path}{suffix}")
+    if path.is_symlink():
+        raise TableError(f"哈希表不能是符号链接：{path}")
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(path))
+        conn.execute("PRAGMA query_only=ON")
+        meta_rows = conn.execute("SELECT key, value FROM meta").fetchall()
+        meta = {str(key): str(value) for key, value in meta_rows}
+        _check_meta(meta, role)
+        rules_json = meta["rules_json"]
+        parsed_rules = json.loads(rules_json)
+        if not isinstance(parsed_rules, list) or not all(
+            isinstance(item, str) for item in parsed_rules
+        ):
+            raise TableError("rules_json 格式无效。")
+        rules = tuple(parsed_rules)
+        canonical = json.dumps(list(rules), ensure_ascii=False, separators=(",", ":"))
+        if canonical != rules_json:
+            raise TableError("rules_json 不是规范格式。")
+        import hashlib
+
+        digest = hashlib.sha256(rules_json.encode("utf-8")).hexdigest()
+        if digest != meta["rules_sha256"]:
+            raise TableError("排除规则校验和不匹配。")
+        created_ns = int(meta["created_ns"])
+        entries: dict[str, Entry] = {}
+        cursor = conn.execute(
+            "SELECT path_key, rel_path, kind, size, mtime_ns, digest FROM entries"
+        )
+        for path_key, rel_path, kind_text, size, mtime_ns, digest_blob in cursor:
+            _validate_rel_path_as_table(rel_path)
+            if path_key != make_path_key(rel_path):
+                raise TableError(f"路径键不匹配：{rel_path}")
+            try:
+                kind = EntryKind(kind_text)
+            except ValueError as exc:
+                raise TableError(f"未知条目类型：{kind_text}") from exc
+            if kind is EntryKind.FILE:
+                if (
+                    not isinstance(size, int)
+                    or size < 0
+                    or not isinstance(mtime_ns, int)
+                    or not isinstance(digest_blob, bytes)
+                    or len(digest_blob) != 32
+                ):
+                    raise TableError(f"文件条目损坏：{rel_path}")
+                entry = Entry(
+                    rel_path=rel_path,
+                    path_key=path_key,
+                    kind=kind,
+                    size=size,
+                    mtime_ns=mtime_ns,
+                    digest=digest_blob,
+                )
+            else:
+                if digest_blob is not None:
+                    raise TableError(f"非文件条目带有摘要：{rel_path}")
+                entry = Entry(
+                    rel_path=rel_path,
+                    path_key=path_key,
+                    kind=kind,
+                    size=size if isinstance(size, int) else None,
+                    mtime_ns=mtime_ns if isinstance(mtime_ns, int) else None,
+                )
+            entries[path_key] = entry
+        return HashSnapshot(
+            role=role,
+            rules=rules,
+            rules_json=rules_json,
+            rules_sha256=meta["rules_sha256"],
+            created_ns=created_ns,
+            entries=entries,
+        )
+    except TableError:
+        raise
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        raise TableError(f"读取哈希表失败：{path}：{exc}") from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _validate_rel_path_as_table(rel_path: object) -> None:
+    if not isinstance(rel_path, str):
+        raise TableError("条目相对路径不是字符串。")
+    try:
+        validate_rel_path(rel_path)
+    except RootError as exc:
+        raise TableError(str(exc)) from exc
+    if rel_path == ".qfs" or rel_path.startswith(".qfs/"):
+        raise TableError(f"哈希表包含保留路径：{rel_path}")
+
+
+def _check_meta(meta: dict[str, str], role: Role) -> None:
+    required = (
+        "schema_version",
+        "role",
+        "qfs_version",
+        "created_ns",
+        "rules_json",
+        "rules_sha256",
+    )
+    missing = [key for key in required if key not in meta]
+    if missing:
+        raise TableError(f"哈希表缺少元数据：{', '.join(missing)}")
+    if meta["schema_version"] != str(SCHEMA_VERSION):
+        raise TableError(
+            f"不支持的哈希表版本：{meta['schema_version']}"
+            f"（当前为 {SCHEMA_VERSION}），请重新建表。"
+        )
+    if meta["role"] != role.value:
+        raise TableError(
+            f"哈希表角色不符：文件记录为 {meta['role']}，本次需要 {role.value}。"
+        )
+    try:
+        int(meta["created_ns"])
+    except ValueError as exc:
+        raise TableError("created_ns 无效。") from exc
+
+
+def update_snapshot_entries(
+    root: Path,
+    role: Role,
+    *,
+    upserts: Iterable[Entry] = (),
+    delete_path_keys: Iterable[str] = (),
+) -> None:
+    """Apply transfer/delete results to an existing destination table."""
+    upsert_list = list(upserts)
+    delete_list = list(delete_path_keys)
+    if not upsert_list and not delete_list:
+        return
+    path = table_path(root, role)
+    if not path.exists():
+        raise TableError(f"缺少 {role.value} 角色哈希表：{path}")
+    if path.is_symlink():
+        raise TableError(f"哈希表不能是符号链接：{path}")
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(path))
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("BEGIN IMMEDIATE")
+        meta_rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+        _check_meta({str(k): str(v) for k, v in meta_rows.items()}, role)
+        conn.executemany(
+            "DELETE FROM entries WHERE path_key = ?",
+            [(key,) for key in delete_list],
+        )
+        for entry in upsert_list:
+            _validate_entry_for_write(entry)
+            conn.execute("DELETE FROM entries WHERE path_key = ?", (entry.path_key,))
+        _insert_rows(conn, upsert_list)
+        conn.commit()
+    except TableError:
+        if conn is not None:
+            conn.rollback()
+        raise
+    except (sqlite3.Error, OSError, QfsError) as exc:
+        if conn is not None:
+            conn.rollback()
+        if isinstance(exc, QfsError):
+            raise
+        raise TableError(f"更新哈希表失败：{exc}") from exc
+    finally:
+        if conn is not None:
+            conn.close()

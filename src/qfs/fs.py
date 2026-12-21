@@ -1,0 +1,419 @@
+"""Filesystem safety, scanning, locking, and Windows long-path helpers."""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import stat
+import unicodedata
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from qfs.errors import LockError, RootError
+from qfs.exclude import ExcludeRules
+from qfs.models import Entry, EntryKind
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def api_path(path: str | os.PathLike[str]) -> str:
+    """Return a path usable for long-path filesystem calls."""
+    raw = os.fspath(path)
+    if os.name != "nt":
+        return raw
+    absolute = os.path.abspath(raw)
+    if absolute.startswith("\\\\?\\"):
+        return absolute
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute.lstrip("\\")
+    return "\\\\?\\" + absolute
+
+
+def make_path_key(rel_path: str) -> str:
+    """Return the platform identity key for a root-relative POSIX path."""
+    normalized = unicodedata.normalize("NFC", rel_path)
+    if os.name == "nt":
+        return normalized.lower()
+    return normalized
+
+
+def validate_rel_path(rel_path: str) -> None:
+    """Reject absolute, traversal, or otherwise unsafe relative paths."""
+    if not isinstance(rel_path, str) or not rel_path:
+        raise RootError("无效的相对路径：路径为空。")
+    if "\x00" in rel_path or rel_path.startswith("/") or rel_path.endswith("/"):
+        raise RootError(f"无效的相对路径：{rel_path!r}")
+    for part in rel_path.split("/"):
+        if part in ("", ".", ".."):
+            raise RootError(f"无效的相对路径：{rel_path!r}")
+        if os.name == "nt":
+            if "\\" in part or ":" in part:
+                raise RootError(f"Windows 不支持的相对路径：{rel_path!r}")
+
+
+def fs_join(root: Path, rel_path: str) -> Path:
+    validate_rel_path(rel_path)
+    return root.joinpath(*rel_path.split("/"))
+
+
+def _stat_is_reparse(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _entry_is_reparse(entry: os.DirEntry[str], st: os.stat_result) -> bool:
+    try:
+        if entry.is_symlink():
+            return True
+        if os.name == "nt" and hasattr(entry, "is_junction") and entry.is_junction():
+            return True
+    except OSError:
+        return True
+    return _stat_is_reparse(st)
+
+
+def validate_root(raw: str | os.PathLike[str]) -> Path:
+    """Validate and normalize an existing real directory root."""
+    p = Path(os.path.abspath(os.path.expanduser(os.fspath(raw))))
+    raw_api = api_path(p)
+    if not os.path.lexists(raw_api):
+        raise RootError(f"根目录不存在：{p}")
+    st = os.lstat(raw_api)
+    if _stat_is_reparse(st):
+        raise RootError(f"根目录不能是符号链接、联接或重解析点：{p}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise RootError(f"根目录不是目录：{p}")
+    return Path(os.path.realpath(p))
+
+
+def _canonical_compare(path: Path) -> str:
+    value = os.path.realpath(api_path(path))
+    return os.path.normcase(value)
+
+
+def paths_overlap(first: Path, second: Path) -> bool:
+    a = _canonical_compare(first)
+    b = _canonical_compare(second)
+    if a == b:
+        return True
+    try:
+        common = os.path.commonpath([a, b])
+    except ValueError:
+        return False
+    return os.path.normcase(common) in (a, b)
+
+
+def ensure_roots_distinct(first: Path, second: Path) -> None:
+    if paths_overlap(first, second):
+        raise RootError("源目录和目标目录不能相同、互为父子目录或重叠挂载。")
+
+
+def state_dir(root: Path, *, create: bool = False) -> Path:
+    """Return `<root>/.qfs`, refusing links or non-directory objects."""
+    path = root / ".qfs"
+    raw = api_path(path)
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            raise RootError(f"保留路径不是真实目录：{path}")
+        return path
+    if not create:
+        raise RootError(f"缺少状态目录：{path}")
+    try:
+        os.makedirs(raw, exist_ok=False)
+    except FileExistsError:
+        pass
+    st = os.lstat(raw)
+    if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+        raise RootError(f"保留路径不是真实目录：{path}")
+    return path
+
+
+def ensure_state_subdir(root: Path, name: str) -> Path:
+    base = state_dir(root, create=True)
+    child = base / name
+    raw = api_path(child)
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            raise RootError(f"状态子路径不是真实目录：{child}")
+        return child
+    os.makedirs(raw, exist_ok=False)
+    st = os.lstat(raw)
+    if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+        raise RootError(f"状态子路径不是真实目录：{child}")
+    return child
+
+
+def atomic_replace(source: Path, target: Path) -> None:
+    """Atomically replace target on the same volume, using long-path calls."""
+    os.replace(api_path(source), api_path(target))
+
+
+def fsync_path(path: Path) -> None:
+    """Flush a qfs-owned file that is about to back a durability checkpoint."""
+    flags = os.O_RDWR
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(api_path(path), flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def free_space(root: Path) -> int:
+    return shutil.disk_usage(api_path(root)).free
+
+
+@dataclass(slots=True)
+class RootLock:
+    root: Path
+    _fd: int | None = field(default=None, init=False, repr=False)
+
+    def acquire(self) -> None:
+        base = state_dir(self.root, create=True)
+        lock_path = base / "lock"
+        fd = os.open(
+            api_path(lock_path),
+            os.O_RDWR | os.O_CREAT,
+            0o600,
+        )
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(fd).st_size < 1:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                except OSError as exc:
+                    if exc.errno in (errno.EACCES, errno.EDEADLK, errno.EAGAIN):
+                        raise LockError(f"目录正被其他 qfs 进程使用：{self.root}") from exc
+                    raise
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if exc.errno in (errno.EACCES, errno.EAGAIN):
+                        raise LockError(f"目录正被其他 qfs 进程使用：{self.root}") from exc
+                    raise
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
+
+    def release(self) -> None:
+        fd = self._fd
+        if fd is None:
+            return
+        self._fd = None
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def locked_roots(roots: Iterable[Path]) -> Iterator[None]:
+    """Acquire exclusive non-blocking locks in stable path order."""
+    ordered = sorted(roots, key=_canonical_compare)
+    acquired: list[RootLock] = []
+    try:
+        for root in ordered:
+            lock = RootLock(root)
+            lock.acquire()
+            acquired.append(lock)
+        yield
+    finally:
+        for lock in reversed(acquired):
+            lock.release()
+
+
+def _add_entry(entries: dict[str, Entry], entry: Entry, errors: list[str]) -> None:
+    existing = entries.get(entry.path_key)
+    if existing is not None:
+        errors.append(
+            "路径键冲突："
+            f"{existing.rel_path!r} 与 {entry.rel_path!r} 在当前文件系统上指向同一路径。"
+        )
+        return
+    entries[entry.path_key] = entry
+
+
+def _ensure_parent_dirs(
+    root: Path,
+    rel_path: str,
+    entries: dict[str, Entry],
+    errors: list[str],
+) -> bool:
+    parts = rel_path.split("/")[:-1]
+    ok = True
+    for depth in range(1, len(parts) + 1):
+        parent_rel = "/".join(parts[:depth])
+        key = make_path_key(parent_rel)
+        if key in entries:
+            if entries[key].kind is not EntryKind.DIR:
+                ok = False
+                errors.append(f"包含项需要目录但已记录为非目录：{parent_rel}")
+                break
+            continue
+        try:
+            st = os.lstat(api_path(fs_join(root, parent_rel)))
+        except OSError as exc:
+            errors.append(f"{parent_rel}: 无法读取父目录：{exc}")
+            return False
+        if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            errors.append(f"{parent_rel}: 父路径不是真实目录")
+            return False
+        entries[key] = Entry(
+            rel_path=parent_rel,
+            path_key=key,
+            kind=EntryKind.DIR,
+            mtime_ns=st.st_mtime_ns,
+        )
+    return ok
+
+
+@dataclass(slots=True)
+class ScanResult:
+    entries: dict[str, Entry] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
+    """Scan a root without following any links or reparse points."""
+    result = ScanResult()
+    stack: list[tuple[str, str]] = [(api_path(root), "")]
+    while stack:
+        directory_api, directory_rel = stack.pop()
+        try:
+            with os.scandir(directory_api) as iterator:
+                children = sorted(iterator, key=lambda item: item.name)
+                for child in children:
+                    rel = (
+                        f"{directory_rel}/{child.name}"
+                        if directory_rel
+                        else child.name
+                    )
+                    if rules.is_reserved_root(rel):
+                        continue
+                    try:
+                        st = child.stat(follow_symlinks=False)
+                    except OSError as exc:
+                        result.errors.append(f"{rel}: 无法读取元数据：{exc}")
+                        continue
+                    special = _entry_is_reparse(child, st)
+                    raw_is_dir = stat.S_ISDIR(st.st_mode)
+                    if special or not (
+                        raw_is_dir or stat.S_ISREG(st.st_mode)
+                    ):
+                        if rules.is_excluded(rel, raw_is_dir):
+                            continue
+                        key = make_path_key(rel)
+                        _add_entry(
+                            result.entries,
+                            Entry(
+                                rel_path=rel,
+                                path_key=key,
+                                kind=EntryKind.SPECIAL,
+                                mtime_ns=st.st_mtime_ns,
+                            ),
+                            result.errors,
+                        )
+                        result.warnings.append(
+                            f"跳过符号链接/联接/特殊项（不跟随）：{rel}"
+                        )
+                        continue
+                    excluded = rules.is_excluded(rel, raw_is_dir)
+                    if raw_is_dir:
+                        if not excluded:
+                            key = make_path_key(rel)
+                            _add_entry(
+                                result.entries,
+                                Entry(
+                                    rel_path=rel,
+                                    path_key=key,
+                                    kind=EntryKind.DIR,
+                                    mtime_ns=st.st_mtime_ns,
+                                ),
+                                result.errors,
+                            )
+                            if not _ensure_parent_dirs(
+                                root, rel, result.entries, result.errors
+                            ):
+                                continue
+                        if not excluded or rules.has_negation:
+                            stack.append(
+                                (child.path, rel)
+                            )
+                        continue
+                    # Regular file.
+                    if excluded:
+                        continue
+                    key = make_path_key(rel)
+                    if not _ensure_parent_dirs(
+                        root, rel, result.entries, result.errors
+                    ):
+                        continue
+                    _add_entry(
+                        result.entries,
+                        Entry(
+                            rel_path=rel,
+                            path_key=key,
+                            kind=EntryKind.FILE,
+                            size=st.st_size,
+                            mtime_ns=st.st_mtime_ns,
+                        ),
+                        result.errors,
+                    )
+        except OSError as exc:
+            label = directory_rel or "."
+            result.errors.append(f"{label}: 无法枚举目录：{exc}")
+    return result
+
+
+def ensure_safe_parents(root: Path, rel_path: str) -> None:
+    """Verify that no existing parent component is a link or reparse point."""
+    validate_rel_path(rel_path)
+    parts = rel_path.split("/")[:-1]
+    current = root
+    for part in parts:
+        current = current / part
+        raw = api_path(current)
+        if not os.path.lexists(raw):
+            return
+        st = os.lstat(raw)
+        if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            raise RootError(f"目标父路径不是真实目录：{current}")
+
+
+def lstat_entry(root: Path, rel_path: str) -> os.stat_result | None:
+    raw = api_path(fs_join(root, rel_path))
+    try:
+        return os.lstat(raw)
+    except FileNotFoundError:
+        return None

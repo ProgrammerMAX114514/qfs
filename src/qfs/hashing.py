@@ -1,0 +1,225 @@
+"""BLAKE3 hashing and incremental hash-table construction."""
+
+from __future__ import annotations
+
+import os
+import stat
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import blake3
+
+from qfs.concurrency import run_jobs, worker_limits
+from qfs.errors import ScanError, TableError
+from qfs.exclude import ExcludeRules
+from qfs.fs import (
+    _stat_is_reparse,
+    api_path,
+    make_path_key,
+    scan_tree,
+)
+from qfs.models import Entry, EntryKind, HashSnapshot, JobOutcome, Role
+from qfs.tables import (
+    load_snapshot,
+    table_exists,
+    write_snapshot,
+)
+
+_READ_CHUNK = 1024 * 1024
+_MMAP_THRESHOLD = 8 * 1024 * 1024
+
+
+def _stat_signature(st: os.stat_result) -> tuple[int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _stream_digest(path: Path) -> bytes:
+    hasher = blake3.blake3()
+    with open(api_path(path), "rb", buffering=0) as handle:
+        while True:
+            chunk = handle.read(_READ_CHUNK)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.digest()
+
+
+def _compute_digest(path: Path, size: int, threads: int) -> bytes:
+    if threads > 1 and size >= _MMAP_THRESHOLD:
+        try:
+            hasher = blake3.blake3(max_threads=threads)
+            hasher.update_mmap(api_path(path))
+            return hasher.digest()
+        except Exception:
+            # Mapping can fail on network filesystems or changing files.
+            pass
+    return _stream_digest(path)
+
+
+def hash_file_stable(path: Path, *, threads: int = 1) -> tuple[bytes, os.stat_result]:
+    """Hash a regular file, retrying if its identity or metadata changes."""
+    raw = api_path(path)
+    last_problem = "文件在读取期间持续变化"
+    for _ in range(3):
+        try:
+            before = os.lstat(raw)
+        except OSError as exc:
+            raise ScanError(f"无法读取文件元数据：{exc}") from exc
+        if _stat_is_reparse(before) or not stat.S_ISREG(before.st_mode):
+            raise ScanError("路径不再是普通文件")
+        try:
+            digest = _compute_digest(path, before.st_size, threads)
+            after = os.lstat(raw)
+        except OSError as exc:
+            last_problem = f"读取失败：{exc}"
+            continue
+        except Exception as exc:
+            last_problem = f"哈希计算失败：{exc}"
+            continue
+        if _stat_signature(before) == _stat_signature(after):
+            return digest, after
+        last_problem = "文件在计算期间发生变化"
+    raise ScanError(last_problem)
+
+
+@dataclass(slots=True)
+class HashTask:
+    entry: Entry
+    threads: int = 1
+
+
+@dataclass(slots=True)
+class HashBuildResult:
+    snapshot: HashSnapshot
+    warnings: list[str] = field(default_factory=list)
+    cache_hits: int = 0
+    hashed_files: int = 0
+    hashed_bytes: int = 0
+
+
+def _load_old_snapshot(root: Path, role: Role) -> HashSnapshot | None:
+    if not table_exists(root, role):
+        return None
+    return load_snapshot(root, role)
+
+
+def hash_root(
+    root: Path,
+    role: Role,
+    rules: ExcludeRules,
+    *,
+    rehash: bool = False,
+    jobs: int | None = None,
+) -> HashBuildResult:
+    """Scan one root and atomically build its role-specific hash table."""
+    old = _load_old_snapshot(root, role)
+    scanned = scan_tree(root, rules)
+    if scanned.errors:
+        raise ScanError("扫描未能生成完整哈希表。", scanned.errors)
+
+    entries: dict[str, Entry] = {}
+    tasks: list[HashTask] = []
+    cache_hits = 0
+
+    for key, entry in scanned.entries.items():
+        if entry.kind is not EntryKind.FILE:
+            entries[key] = entry
+            continue
+        cached = old.entries.get(key) if old is not None else None
+        if (
+            not rehash
+            and cached is not None
+            and cached.kind is EntryKind.FILE
+            and cached.size == entry.size
+            and cached.mtime_ns == entry.mtime_ns
+            and cached.digest is not None
+            and len(cached.digest) == 32
+        ):
+            entries[key] = Entry(
+                rel_path=entry.rel_path,
+                path_key=key,
+                kind=EntryKind.FILE,
+                size=entry.size,
+                mtime_ns=entry.mtime_ns,
+                digest=cached.digest,
+            )
+            cache_hits += 1
+        else:
+            entries[key] = entry
+            tasks.append(HashTask(entry=entry, threads=1))
+
+    if tasks:
+        limits = worker_limits("hash", jobs=jobs)
+        single_large = (
+            len(tasks) == 1
+            and (tasks[0].entry.size or 0) >= _MMAP_THRESHOLD
+        )
+        if single_large:
+            tasks[0].threads = min(4, limits.logical_cpus)
+
+        def do_hash(task: HashTask) -> Entry:
+            digest, st = hash_file_stable(
+                root.joinpath(*task.entry.rel_path.split("/")),
+                threads=task.threads,
+            )
+            return Entry(
+                rel_path=task.entry.rel_path,
+                path_key=task.entry.path_key,
+                kind=EntryKind.FILE,
+                size=st.st_size,
+                mtime_ns=st.st_mtime_ns,
+                digest=digest,
+            )
+
+        def weight(task: object) -> int:
+            if isinstance(task, HashTask):
+                return max(1, task.entry.size or 1)
+            return 1
+
+        outcomes = run_jobs(
+            tasks,
+            do_hash,
+            maximum=limits.maximum,
+            initial=limits.initial,
+            job_weight=weight,
+        )
+        errors: list[str] = []
+        hashed_bytes = 0
+        hashed_files = 0
+        for outcome in outcomes:
+            task = outcome.item
+            if not isinstance(task, HashTask):
+                continue
+            if outcome.error is not None:
+                errors.append(f"{task.entry.rel_path}: {outcome.error}")
+                continue
+            result = outcome.value
+            if not isinstance(result, Entry):
+                errors.append(f"{task.entry.rel_path}: 哈希结果类型异常")
+                continue
+            entries[result.path_key] = result
+            hashed_files += 1
+            hashed_bytes += result.size or 0
+        if errors:
+            raise ScanError("哈希计算未能生成完整哈希表。", errors)
+    else:
+        hashed_bytes = 0
+        hashed_files = 0
+
+    created_ns = write_snapshot(root, role, rules, entries)
+    snapshot = HashSnapshot(
+        role=role,
+        rules=rules.patterns,
+        rules_json=rules.canonical_json,
+        rules_sha256=rules.digest,
+        created_ns=created_ns,
+        entries=entries,
+    )
+    return HashBuildResult(
+        snapshot=snapshot,
+        warnings=scanned.warnings,
+        cache_hits=cache_hits,
+        hashed_files=hashed_files,
+        hashed_bytes=hashed_bytes,
+    )
