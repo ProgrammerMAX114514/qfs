@@ -36,6 +36,7 @@ from qfs.i18n import (
 )
 from qfs.models import Role
 from qfs.output import ColorMode, Console
+from qfs.pager import show_pager
 from qfs.planner import build_plan
 from qfs.sync import emit_plan, sync_roots
 from qfs.tables import load_snapshot
@@ -296,6 +297,11 @@ def build_parser(
     plan_cmd.add_argument(
         "--delete", action="store_true", help=tr("在计划中包含多余项删除")
     )
+    plan_cmd.add_argument(
+        "--no-pager",
+        action="store_true",
+        help=tr("不启用翻页器，直接输出计划"),
+    )
     _add_color_option(plan_cmd, top=False)
     _add_language_option(plan_cmd, top=False)
     return parser
@@ -407,11 +413,16 @@ def _command_plan(args: argparse.Namespace, console: Console) -> int:
         ),
     )
     plan = build_plan(src_snapshot, dst_snapshot, delete=args.delete)
-    emit_plan(console.message, plan, delete=args.delete, obstacles=[])
+    lines: list[str] = []
+    emit_plan(lines.append, plan, delete=args.delete, obstacles=[])
     if plan.conflicts:
-        console.message(
-            tr("存在路径类型冲突；完整同步会在写入前中止。")
-        )
+        lines.append(tr("存在路径类型冲突；完整同步会在写入前中止。"))
+    if args.no_pager:
+        for line in lines:
+            console.message(line)
+    else:
+        show_pager(lines, console)
+    if plan.conflicts:
         return 2
     return 0
 
