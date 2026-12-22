@@ -33,13 +33,14 @@ from rich.table import Table
 from rich.text import Text
 
 from qfs.control import (
-    MODE_LABELS,
     PauseState,
     ProgressRow,
     SpeedMode,
     TransferControl,
     TransferSnapshot,
+    mode_label,
 )
+from qfs.i18n import tr
 from qfs.output import Console
 
 _SUFFIX_LIMIT = 12
@@ -55,11 +56,19 @@ _PAUSE_STYLES = {
     PauseState.GRACEFUL: "#FBBF24",
     PauseState.PAUSED: "#FBBF24",
 }
-_STATE_LABELS = {
+_STATE_LABEL_KEYS = {
     PauseState.RUNNING: "运行中",
     PauseState.GRACEFUL: "等待当前文件完成",
     PauseState.PAUSED: "已暂停（块边界）",
 }
+
+
+def _state_label(state: PauseState) -> str:
+    return tr(_STATE_LABEL_KEYS[state])
+
+
+def _eta_text(seconds: float | None) -> str:
+    return tr("剩 {time}").format(time=format_duration(seconds))
 
 
 def format_bytes(value: float) -> str:
@@ -193,19 +202,19 @@ def _truncate_text(text: Text, width: int) -> Text:
 def _mode_heading(snapshot: TransferSnapshot) -> tuple[str, str, str]:
     status = snapshot.status
     mode = status.mode
-    label = MODE_LABELS[mode]
+    label = mode_label(mode)
     if status.pending:
-        mode_text = f"{label}（待校准后生效）"
+        mode_text = tr("{label}（待校准后生效）").format(label=label)
     elif status.calibrating and mode in (SpeedMode.AUTO, SpeedMode.FULL):
-        mode_text = f"{label}（校准中）"
+        mode_text = tr("{label}（校准中）").format(label=label)
     elif status.calibrating:
-        mode_text = f"{label}（校准中）"
+        mode_text = tr("{label}（校准中）").format(label=label)
     else:
         mode_text = label
     if status.cancelled:
-        state_text, state_style = "正在取消，等待当前块结束", "#F87171"
+        state_text, state_style = tr("正在取消，等待当前块结束"), "#F87171"
     else:
-        state_text = _STATE_LABELS[status.pause_state]
+        state_text = _state_label(status.pause_state)
         state_style = _PAUSE_STYLES[status.pause_state]
     return mode_text, state_text, state_style
 
@@ -220,24 +229,28 @@ def _build_footer(
     status = snapshot.status
     mode_text, state_text, state_style = _mode_heading(snapshot)
     limit_text = (
-        "不限速"
+        tr("不限速")
         if status.rate_limit is None
-        else f"限速 {format_rate(status.rate_limit)}"
+        else tr("限速 {rate}").format(rate=format_rate(status.rate_limit))
     )
     status_text = Text()
-    status_text.append("模式：", style="#94A3B8")
+    status_text.append(tr("模式："), style="#94A3B8")
     status_text.append(mode_text, style=f"bold {_MODE_STYLES[status.mode]}")
-    status_text.append("  状态：", style="#94A3B8")
+    status_text.append(tr("  状态："), style="#94A3B8")
     status_text.append(state_text, style=f"bold {state_style}")
     status_text.append(
-        f"  并发：{status.target_workers}/{status.maximum_workers}  {limit_text}",
+        tr("  并发：{current}/{maximum}  {limit}").format(
+            current=status.target_workers,
+            maximum=status.maximum_workers,
+            limit=limit_text,
+        ),
         style="#94A3B8",
     )
 
     if not keys_enabled:
-        key_text = Text("标准输入不是终端，按键不可用", style="#94A3B8")
+        key_text = Text(tr("标准输入不是终端，按键不可用"), style="#94A3B8")
     elif cancel_armed:
-        key_text = Text("再按 Q 确认取消，其他键撤销", style="bold #FBBF24")
+        key_text = Text(tr("再按 Q 确认取消，其他键撤销"), style="bold #FBBF24")
     else:
         key_text = Text()
         hints = [
@@ -250,8 +263,8 @@ def _build_footer(
         for index, (key, description) in enumerate(hints):
             if index:
                 key_text.append("  ")
-            key_text.append(key, style="bold #22D3EE")
-            key_text.append(" " + description, style="#94A3B8")
+            key_text.append(tr(key), style="bold #22D3EE")
+            key_text.append(" " + tr(description), style="#94A3B8")
 
     if key_text.cell_len + 2 + status_text.cell_len <= width:
         footer = key_text.copy()
@@ -278,37 +291,62 @@ def _help_lines(snapshot: TransferSnapshot, width: int) -> list[Text]:
         text.append(right, style=style)
         lines.append(_truncate_text(text, width))
 
-    lines.append(Text("按键与运行说明", style="bold #38BDF8"))
-    add("  空格   ", "暂停/继续：第一次按等待当前文件完成，再按一次块边界暂停；已暂停时按空格继续")
-    add("  S      ", "速度档位：自动 → 全速 → 中速 → 低速 → 自动")
-    add("  H / ?  ", "打开或关闭本帮助")
-    add("  Q      ", "连按两次确认取消；其他键撤销，已写数据与检查点保留")
-    add("  Esc    ", "关闭帮助、撤销取消确认，或取消尚未生效的暂停请求")
-    add("  自动   ", "依据吞吐、系统 CPU/内存和磁盘活动时间调整并发")
-    add("  全速   ", "不启用 CPU、内存与磁盘活动保护，达到无显著增益的并发即停止增加")
-    add("  中/低速", "按实测峰值速率的比例整体限速，并按档位减少并发")
+    lines.append(Text(tr("按键与运行说明"), style="bold #38BDF8"))
+    add(
+        tr("  空格   "),
+        tr("暂停/继续：第一次按等待当前文件完成，再按一次块边界暂停；已暂停时按空格继续"),
+    )
+    add(
+        "  S      ",
+        tr("速度档位：自动 → 全速 → 中速 → 低速 → 自动"),
+    )
+    add("  H / ?  ", tr("打开或关闭本帮助"))
+    add(
+        "  Q      ",
+        tr("连按两次确认取消；其他键撤销，已写数据与检查点保留"),
+    )
+    add(
+        "  Esc    ",
+        tr("关闭帮助、撤销取消确认，或取消尚未生效的暂停请求"),
+    )
+    add(tr("  自动   "), tr("依据吞吐、系统 CPU/内存和磁盘活动时间调整并发"))
+    add(
+        tr("  全速   "),
+        tr("不启用 CPU、内存与磁盘活动保护，达到无显著增益的并发即停止增加"),
+    )
+    add(tr("  中/低速"), tr("按实测峰值速率的比例整体限速，并按档位减少并发"))
     peak = (
-        "峰值校准中"
+        tr("峰值校准中")
         if not status.calibrating and status.peak_rate is None
         else (
-            f"实测峰值 {format_rate(status.peak_rate)}，最优并发 {status.peak_workers}"
+            tr("实测峰值 {rate}，最优并发 {workers}").format(
+                rate=format_rate(status.peak_rate),
+                workers=status.peak_workers,
+            )
             if status.peak_workers is not None
-            else "峰值校准中"
+            else tr("峰值校准中")
         )
     )
     limit = (
-        "不限速"
+        tr("不限速")
         if status.rate_limit is None
-        else f"限速 {format_rate(status.rate_limit)}"
+        else tr("限速 {rate}").format(rate=format_rate(status.rate_limit))
     )
     detail = Text(
-        f"  {peak}；当前并发 {status.target_workers}/{status.maximum_workers}；{limit}",
+        tr("  {peak}；当前并发 {current}/{maximum}；{limit}").format(
+            peak=peak,
+            current=status.target_workers,
+            maximum=status.maximum_workers,
+            limit=limit,
+        ),
         style="#94A3B8",
     )
     lines.append(_truncate_text(detail, width))
     if status.disk_active_percent is not None:
         disk = Text(
-            f"  最近系统磁盘活动时间：{status.disk_active_percent:.0f}%（仅自动档参与保护）",
+            tr(
+                "  最近系统磁盘活动时间：{percent}%（仅自动档参与保护）"
+            ).format(percent=round(status.disk_active_percent)),
             style="#94A3B8",
         )
         lines.append(_truncate_text(disk, width))
@@ -339,9 +377,9 @@ def _choose_columns(
     total_pct = _pct_text(total_done, total_bytes)
     total_size = f"{format_bytes(total_done)}/{format_bytes(total_bytes)}"
     total_rate = format_rate(snapshot.rate)
-    total_eta = "剩 " + format_duration(snapshot.eta)
+    total_eta = _eta_text(snapshot.eta)
 
-    labels = ["总进度"] + [f"[{row.slot_id}]" for row in rows]
+    labels = [tr("总进度")] + [f"[{row.slot_id}]" for row in rows]
     label_w = max(6, max(cell_len(label) for label in labels))
 
     pct_texts = [total_pct] + [_pct_text(row.done, row.total) for row in rows]
@@ -356,8 +394,7 @@ def _choose_columns(
     rate_w = max(cell_len(item) for item in rate_texts)
 
     eta_texts = [total_eta] + [
-        "剩 "
-        + format_duration(
+        _eta_text(
             (row.total - row.done) / row.rate if row.rate > 0 else None
         )
         for row in rows
@@ -477,7 +514,10 @@ def render_dashboard(
             else:
                 help_content = help_content[: body_capacity - 1]
                 help_content.append(
-                    Text("……帮助内容因终端高度不足已截断", style="#FBBF24")
+                    Text(
+                        tr("……帮助内容因终端高度不足已截断"),
+                        style="#FBBF24",
+                    )
                 )
     elif len(active_rows) <= body_capacity:
         shown_rows = active_rows
@@ -486,7 +526,9 @@ def render_dashboard(
         shown_rows = active_rows[:show_count]
         hidden = len(active_rows) - show_count
         if body_capacity > 0:
-            overflow = f"另 {hidden} 个活动线程未显示（增大终端高度可查看）"
+            overflow = tr(
+                "另 {count} 个活动线程未显示（增大终端高度可查看）"
+            ).format(count=hidden)
 
     columns = _choose_columns(snapshot, shown_rows, width)
     status = snapshot.status
@@ -556,16 +598,16 @@ def render_dashboard(
     total_size = f"{format_bytes(snapshot.done_bytes)}/{format_bytes(snapshot.total_bytes)}"
     table.add_row(
         *row_cells(
-            label="总进度",
+            label=tr("总进度"),
             label_style=f"bold {total_style}",
-            name="全部文件",
+            name=tr("全部文件"),
             name_style="#94A3B8",
             done=snapshot.done_bytes,
             total=snapshot.total_bytes,
             bar_style=total_style,
             size_text=total_size,
             rate_text=format_rate(snapshot.rate),
-            eta_text="剩 " + format_duration(snapshot.eta),
+            eta_text=_eta_text(snapshot.eta),
             pct_text=_pct_text(snapshot.done_bytes, snapshot.total_bytes),
         )
     )
@@ -587,7 +629,7 @@ def render_dashboard(
                 bar_style=file_style,
                 size_text=f"{format_bytes(row.done)}/{format_bytes(row.total)}",
                 rate_text=format_rate(row.rate),
-                eta_text="剩 " + format_duration(eta),
+                eta_text=_eta_text(eta),
                 pct_text=_pct_text(row.done, row.total),
             )
         )
@@ -751,10 +793,12 @@ def render_hash_progress(
 ) -> Table:
     width = max(20, width)
     pct = _pct_text(done_bytes, total_bytes)
-    files_text = f"{done_files}/{total_files} 文件"
+    files_text = tr("{done}/{total} 文件").format(
+        done=done_files, total=total_files
+    )
     bytes_text = f"{format_bytes(done_bytes)}/{format_bytes(total_bytes)}"
     rate_text = format_rate(rate)
-    eta_text = "剩 " + format_duration(eta)
+    eta_text = _eta_text(eta)
     label_w = max(cell_len(label), 10)
     pct_w = max(4, cell_len(pct))
     files_w = max(cell_len(files_text), 6)

@@ -19,12 +19,32 @@ uv run qfs --help
 ## 命令
 
 ```text
-qfs [--color auto|always|never] sync SRC DST [选项]
-qfs [--color auto|always|never] hash ROOT --role src|dst [选项]
-qfs [--color auto|always|never] plan SRC DST [--delete]
+qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] sync SRC DST [选项]
+qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] hash ROOT --role src|dst [选项]
+qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] plan SRC DST [--delete]
 ```
 
-`--color` 也可以写在子命令之后。输出统一采用语义配色；终端支持时自动使用真彩色，否则回退 256 色/16 色；遵守 `NO_COLOR` 与 `TERM=dumb`，`--color never` 关闭全部颜色，`--color always` 即使重定向也保留颜色。命令帮助由 Python 3.15 的 `argparse` 原生着色。
+`--color` 与 `--lang` 也可以写在子命令之后。输出统一采用语义配色；终端支持时自动使用真彩色，否则回退 256 色/16 色；遵守 `NO_COLOR` 与 `TERM=dumb`，`--color never` 关闭全部颜色，`--color always` 即使重定向也保留颜色。命令帮助与错误提示同样按所选语言输出。
+
+### 界面语言
+
+支持 `en_US`（英文）、`zh_CN`（简体中文）、`zh_TW`（繁体中文·台湾）和 `zh_HK`（繁体中文·香港）。专有名词与技术标识（如 `qfs`、`BLAKE3`、`src`、`dst`、SQLite、命令选项与路径）保持原样。
+
+自动选择优先级：
+
+1. 命令行 `--lang`（`auto` 表示按下述规则自动探测）；
+2. 环境变量 `QFS_LANG`；
+3. 终端区域变量 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE`、`LANG`（按此顺序）；
+4. 系统用户区域设置（Windows 用户区域设置，或 POSIX locale）；
+5. 仍无法识别时回退 `en_US`。
+
+```powershell
+qfs --lang en_US sync SRC DST
+qfs sync SRC DST --lang zh_TW
+$env:QFS_LANG = "zh_HK"; qfs plan SRC DST
+```
+
+支持值（不区分大小写，可带 `.UTF-8` 等编码后缀）：`en_US`（或 `en`）、`zh_CN`（或 `zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、`zh_TW`（或 `zh-TW`、`zh-Hant`）、`zh_HK`（或 `zh-HK`、`zh-MO`）。其他取值（如 `en_Uf`、`zh_XX`）均视为不支持：`--lang` 或 `QFS_LANG` 会向标准错误输出一行警告并回退到自动探测，命令继续执行而不是退出；自动探测遇到非中英文系统区域时静默回退 `en_US`。`--help` 与参数错误也会使用当前选择的语言。
 
 ### `qfs sync`
 
@@ -139,7 +159,7 @@ qfs plan SRC DST [--delete]
 uv run pytest
 ```
 
-仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、配色、档位控制器、暂停阶段、文件名压缩、仪表盘布局、续传/覆盖安全、确认删除、冲突隔离与失败跳过删除等测试。AI 不代跑测试套件、真实大文件同步或性能/磁盘压力基准；提交前仅做模块导入、`--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件自行验证真实热键、终端缩放与断点续传。
+仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、配色、档位控制器、暂停阶段、文件名压缩、仪表盘布局、续传/覆盖安全、确认删除、冲突隔离、失败跳过删除，以及语言探测/翻译目录完整性与本地化帮助等测试。AI 不代跑测试套件、真实大文件同步或性能/磁盘压力基准；提交前仅做模块导入、`--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件自行验证真实热键、终端缩放与断点续传。
 
 ## 已知边界
 

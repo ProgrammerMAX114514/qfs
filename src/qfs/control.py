@@ -29,6 +29,7 @@ from typing import Any
 
 from qfs.concurrency import memory_info
 from qfs.errors import CancelledError
+from qfs.i18n import tr
 from qfs.models import TransferItem
 from qfs.transfer import COPY_CHUNK, job_key_for
 
@@ -50,12 +51,17 @@ MODE_CYCLE = (
     SpeedMode.LOW,
 )
 
-MODE_LABELS = {
+_MODE_LABEL_KEYS = {
     SpeedMode.AUTO: "自动",
     SpeedMode.FULL: "全速",
     SpeedMode.MEDIUM: "中速",
     SpeedMode.LOW: "低速",
 }
+
+
+def mode_label(mode: SpeedMode) -> str:
+    """Return the localized display label for a speed mode."""
+    return tr(_MODE_LABEL_KEYS[mode])
 
 
 class PauseState(StrEnum):
@@ -659,7 +665,7 @@ class TransferControl:
         with self._cond:
             while True:
                 if self._cancelled:
-                    raise CancelledError("传输已取消。")
+                    raise CancelledError(tr("传输已取消。"))
                 if self._pause_state is not PauseState.PAUSED:
                     return
                 self._cond.wait(0.1)
@@ -685,7 +691,7 @@ class TransferControl:
         with self._cond:
             while True:
                 if self._cancelled:
-                    raise CancelledError("传输已取消。")
+                    raise CancelledError(tr("传输已取消。"))
                 if (
                     self._pause_state is PauseState.RUNNING
                     and self._active_files < self._target
