@@ -1,3 +1,17 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Verified atomic transfer with checkpointed resume."""
 
 from __future__ import annotations
@@ -9,6 +23,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import blake3
 
@@ -30,10 +45,33 @@ from qfs.fs import (
 )
 from qfs.models import Entry, EntryKind, TransferItem
 
+if TYPE_CHECKING:
+    from qfs.control import TransferControl
+
 RESUME_VERSION = 1
-COPY_CHUNK = 4 * 1024 * 1024
+COPY_CHUNK = 1 * 1024 * 1024
 CHECKPOINT_BYTES = 32 * 1024 * 1024
 CHECKPOINT_SECONDS = 2.0
+
+
+def _checkpoint(
+    control: "TransferControl | None",
+    cancel_event: threading.Event | None,
+) -> None:
+    if control is not None:
+        control.checkpoint()
+    elif cancel_event is not None and cancel_event.is_set():
+        raise CancelledError("已取消。")
+
+
+def _set_progress(
+    control: "TransferControl | None",
+    token: int | None,
+    done: int,
+    written_delta: int = 0,
+) -> None:
+    if control is not None and token is not None:
+        control.set_progress(token, done, written_delta)
 
 
 class PermanentTransferError(TransferError):
@@ -165,17 +203,25 @@ def _truncate_part(part_path: Path, length: int) -> None:
         os.close(fd)
 
 
-def _hash_part_prefix(part_path: Path, length: int) -> blake3.blake3 | None:
+def _hash_part_prefix(
+    part_path: Path,
+    length: int,
+    control: "TransferControl | None" = None,
+    cancel_event: threading.Event | None = None,
+) -> blake3.blake3 | None:
     hasher = blake3.blake3()
     remaining = length
     try:
         with open(api_path(part_path), "rb", buffering=0) as handle:
             while remaining > 0:
+                _checkpoint(control, cancel_event)
                 chunk = handle.read(min(COPY_CHUNK, remaining))
                 if not chunk:
                     return None
                 hasher.update(chunk)
                 remaining -= len(chunk)
+    except CancelledError:
+        raise
     except OSError:
         return None
     return hasher
@@ -189,6 +235,8 @@ def _transfer_once(
     resume: bool,
     cancel_event: threading.Event | None,
     allow_restart: bool,
+    control: "TransferControl | None" = None,
+    token: int | None = None,
 ) -> Entry:
     entry = item.entry
     if (
@@ -251,7 +299,12 @@ def _transfer_once(
 
     prefix_committed = committed
     if committed > 0:
-        hasher = _hash_part_prefix(part_path, committed)
+        hasher = _hash_part_prefix(
+            part_path,
+            committed,
+            control=control,
+            cancel_event=cancel_event,
+        )
         if hasher is None:
             _discard_resume(part_path, meta_path)
             committed = 0
@@ -265,12 +318,14 @@ def _transfer_once(
                 resume=False,
                 cancel_event=cancel_event,
                 allow_restart=False,
+                control=control,
+                token=token,
             )
     else:
         hasher = blake3.blake3()
 
-    if cancel_event is not None and cancel_event.is_set():
-        raise CancelledError("已取消。")
+    _set_progress(control, token, committed)
+    _checkpoint(control, cancel_event)
 
     remaining = entry.size - committed
     if remaining > 0:
@@ -284,18 +339,21 @@ def _transfer_once(
                 since_checkpoint = 0
                 last_checkpoint = time.monotonic()
                 while remaining > 0:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise CancelledError("已取消。")
+                    _checkpoint(control, cancel_event)
                     chunk = src_handle.read(min(COPY_CHUNK, remaining))
                     if not chunk:
                         raise SourceChangedError(
                             f"源文件在读取时缩短：{entry.rel_path}"
                         )
+                    if control is not None:
+                        control.acquire_rate(len(chunk))
+                    _checkpoint(control, cancel_event)
                     _write_all(out, chunk)
                     hasher.update(chunk)
                     committed += len(chunk)
                     remaining -= len(chunk)
                     since_checkpoint += len(chunk)
+                    _set_progress(control, token, committed, len(chunk))
                     now = time.monotonic()
                     should_checkpoint = since_checkpoint >= CHECKPOINT_BYTES or (
                         since_checkpoint > 0
@@ -318,9 +376,7 @@ def _transfer_once(
         with open(api_path(part_path), "wb", buffering=0):
             pass
 
-    if cancel_event is not None and cancel_event.is_set():
-        raise CancelledError("已取消。")
-
+    _checkpoint(control, cancel_event)
     fsync_path(part_path)
     if committed > 0:
         _write_resume_state(
@@ -341,11 +397,14 @@ def _transfer_once(
                 resume=False,
                 cancel_event=cancel_event,
                 allow_restart=False,
+                control=control,
+                token=token,
             )
         raise SourceChangedError(
             f"复制后的 BLAKE3 与计划不一致（源内容变化或读写异常）：{entry.rel_path}"
         )
 
+    _checkpoint(control, cancel_event)
     os.utime(
         api_path(part_path),
         ns=(entry.mtime_ns, entry.mtime_ns),
@@ -376,13 +435,14 @@ def transfer_file(
     resume: bool = True,
     retries: int = 3,
     cancel_event: threading.Event | None = None,
+    control: "TransferControl | None" = None,
+    token: int | None = None,
 ) -> Entry:
     """Transfer one file with bounded retries, preserving valid resume state."""
     retries = max(0, retries)
     last_error: BaseException | None = None
     for attempt in range(retries + 1):
-        if cancel_event is not None and cancel_event.is_set():
-            raise CancelledError("已取消。")
+        _checkpoint(control, cancel_event)
         try:
             return _transfer_once(
                 src_root,
@@ -391,6 +451,8 @@ def transfer_file(
                 resume=resume,
                 cancel_event=cancel_event,
                 allow_restart=True,
+                control=control,
+                token=token,
             )
         except (SourceChangedError, CancelledError, PermanentTransferError):
             raise
@@ -399,7 +461,9 @@ def transfer_file(
             if attempt >= retries:
                 break
             delay = min(2.0, 0.25 * (2**attempt)) + random.uniform(0.0, 0.1)
-            if cancel_event is not None:
+            if control is not None:
+                control.sleep(delay)
+            elif cancel_event is not None:
                 if cancel_event.wait(delay):
                     raise CancelledError("已取消。") from exc
             else:

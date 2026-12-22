@@ -1,3 +1,17 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """End-to-end sync orchestration and safe deletion."""
 
 from __future__ import annotations
@@ -5,13 +19,13 @@ from __future__ import annotations
 import errno
 import os
 import stat
-import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from qfs.concurrency import run_jobs, worker_limits
+from qfs.concurrency import TaskPool, worker_limits
+from qfs.control import TransferControl
 from qfs.errors import (
     CancelledError,
     PlanError,
@@ -42,6 +56,7 @@ from qfs.models import (
     Role,
     SyncPlan,
 )
+from qfs.output import Console
 from qfs.planner import (
     build_plan,
     deletion_inside_obstacle,
@@ -54,6 +69,7 @@ from qfs.transfer import (
     saved_progress_bytes,
     transfer_file,
 )
+from qfs.ui import HashProgressUI, TransferUI
 
 
 @dataclass(slots=True)
@@ -478,12 +494,15 @@ def sync_roots(
     resume: bool = True,
     confirm: Callable[[str], bool] | None = None,
     emit: Callable[[str], None] = print,
+    console: Console | None = None,
 ) -> SyncResult:
     """Execute or preview a one-way sync from src_root to dst_root."""
     if force and not delete:
         raise UsageError("--force 只能与 --delete 一起使用。")
     if retries < 0:
         raise UsageError("--retries 不能为负数。")
+    if console is None:
+        console = Console()
     src = validate_root(src_root)
     dst = validate_root(dst_root)
     ensure_roots_distinct(src, dst)
@@ -502,6 +521,7 @@ def sync_roots(
             resume=resume,
             confirm=confirm,
             emit=emit,
+            console=console,
         )
 
 
@@ -520,9 +540,17 @@ def _sync_locked(
     resume: bool,
     confirm: Callable[[str], bool] | None,
     emit: Callable[[str], None],
+    console: Console,
 ) -> SyncResult:
     emit("[1/4] 扫描并计算源端哈希表……")
-    src_build = hash_root(src, Role.SRC, rules, rehash=rehash, jobs=jobs)
+    src_build = hash_root(
+        src,
+        Role.SRC,
+        rules,
+        rehash=rehash,
+        jobs=jobs,
+        progress=HashProgressUI("哈希表·src", console),
+    )
     emit(
         f"  源端：{len(src_build.snapshot.entries)} 个条目，"
         f"复用 {src_build.cache_hits}，重算 {src_build.hashed_files}，"
@@ -534,7 +562,14 @@ def _sync_locked(
         emit(f"  警告：另有 {len(src_build.warnings) - 20} 条特殊项跳过记录")
 
     emit("[2/4] 扫描并计算目标端哈希表……")
-    dst_build = hash_root(dst, Role.DST, rules, rehash=rehash, jobs=jobs)
+    dst_build = hash_root(
+        dst,
+        Role.DST,
+        rules,
+        rehash=rehash,
+        jobs=jobs,
+        progress=HashProgressUI("哈希表·dst", console),
+    )
     emit(
         f"  目标端：{len(dst_build.snapshot.entries)} 个条目，"
         f"复用 {dst_build.cache_hits}，重算 {dst_build.hashed_files}，"
@@ -584,9 +619,13 @@ def _sync_locked(
             raise CancelledError("已取消删除；未修改目标。")
 
     saved = 0
+    resume_progress: dict[str, int] = {}
     if resume:
         for item in plan.transfers:
-            saved += saved_progress_bytes(dst, item.entry)
+            key = job_key_for(item.entry)
+            progress = saved_progress_bytes(dst, item.entry)
+            resume_progress[key] = progress
+            saved += progress
     needed = max(0, plan.transfer_bytes - saved)
     if needed > 0 and needed > free_space(dst):
         raise PlanError(
@@ -624,40 +663,75 @@ def _sync_locked(
         f"  传输 {len(plan.transfers)} 个文件，共 {_human_size(plan.transfer_bytes)}"
     )
     if plan.transfers:
-        cancel_event = threading.Event()
         limits = worker_limits("transfer", jobs=jobs)
+        control = TransferControl(
+            plan.transfers,
+            resume_progress,
+            maximum=limits.maximum,
+            initial=limits.initial,
+        )
+        dashboard = TransferUI(control, console)
 
         def do_transfer(item) -> Entry:
-            return transfer_file(
-                src,
-                dst,
-                item,
-                resume=resume,
-                retries=retries,
-                cancel_event=cancel_event,
-            )
+            token = control.begin_file(item)
+            try:
+                return transfer_file(
+                    src,
+                    dst,
+                    item,
+                    resume=resume,
+                    retries=retries,
+                    control=control,
+                    token=token,
+                )
+            finally:
+                control.end_file(token)
 
         def weight(item) -> int:
             return max(1, item.entry.size or 1)
 
+        pool = TaskPool(
+            do_transfer,
+            maximum=limits.maximum,
+            initial=limits.initial,
+            weight=weight,
+        )
+        control.attach_pool(pool)
+        pool.start()
+        control.start_monitor()
+        dashboard.start()
+        interrupted = False
         try:
-            outcomes = run_jobs(
-                plan.transfers,
-                do_transfer,
-                maximum=limits.maximum,
-                initial=limits.initial,
-                job_weight=weight,
-            )
-        except KeyboardInterrupt as exc:
-            if run_dir is not None:
-                raise CancelledError(
-                    f"已中断；已隔离的障碍保留在：{run_dir}"
-                ) from exc
-            raise CancelledError("已中断；未执行镜像删除。") from exc
+            for item in plan.transfers:
+                if control.cancelled:
+                    break
+                pool.put(item)
+        except KeyboardInterrupt:
+            interrupted = True
+            control.request_cancel()
+        finally:
+            pool.finish_submission()
+        try:
+            pool.drain()
+        except KeyboardInterrupt:
+            interrupted = True
+            control.request_cancel()
+            try:
+                pool.drain()
+            except KeyboardInterrupt:
+                pass
+        control.stop_monitor()
+        dashboard.stop()
+        pool.stop_workers()
+        outcomes = pool.results()
+        cancelled_run = interrupted or control.cancelled
 
         for outcome in outcomes:
             item = outcome.item
             if outcome.error is not None:
+                if isinstance(outcome.error, CancelledError):
+                    cancelled_run = True
+                    continue
                 failures.append(f"{item.entry.rel_path}: {outcome.error}")
                 continue
             result_entry = outcome.value
@@ -666,6 +740,24 @@ def _sync_locked(
                 continue
             upserts.append(result_entry)
             transferred += 1
+
+        if cancelled_run:
+            if upserts or quarantine_remove_keys:
+                try:
+                    update_snapshot_entries(
+                        dst,
+                        Role.DST,
+                        upserts=upserts,
+                        delete_path_keys=quarantine_remove_keys,
+                    )
+                except QfsError as exc:
+                    table_error = str(exc)
+            message = "已取消；已完成文件保留，续传进度已保存，未执行镜像删除。"
+            if table_error:
+                message += f" 目标哈希表更新失败：{table_error}"
+            if run_dir is not None:
+                message += f" 隔离区保留在：{run_dir}"
+            raise CancelledError(message)
 
     if upserts or quarantine_remove_keys:
         try:

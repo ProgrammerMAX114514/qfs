@@ -1,3 +1,17 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """BLAKE3 hashing and incremental hash-table construction."""
 
 from __future__ import annotations
@@ -7,6 +21,7 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import blake3
 
@@ -28,6 +43,9 @@ from qfs.tables import (
 
 _READ_CHUNK = 1024 * 1024
 _MMAP_THRESHOLD = 8 * 1024 * 1024
+
+if TYPE_CHECKING:
+    from qfs.ui import HashProgressUI
 
 
 def _stat_signature(st: os.stat_result) -> tuple[int, int, int, int]:
@@ -111,6 +129,7 @@ def hash_root(
     *,
     rehash: bool = False,
     jobs: int | None = None,
+    progress: "HashProgressUI | None" = None,
 ) -> HashBuildResult:
     """Scan one root and atomically build its role-specific hash table."""
     old = _load_old_snapshot(root, role)
@@ -163,6 +182,8 @@ def hash_root(
                 root.joinpath(*task.entry.rel_path.split("/")),
                 threads=task.threads,
             )
+            if progress is not None:
+                progress.add_file(st.st_size)
             return Entry(
                 rel_path=task.entry.rel_path,
                 path_key=task.entry.path_key,
@@ -177,13 +198,22 @@ def hash_root(
                 return max(1, task.entry.size or 1)
             return 1
 
-        outcomes = run_jobs(
-            tasks,
-            do_hash,
-            maximum=limits.maximum,
-            initial=limits.initial,
-            job_weight=weight,
-        )
+        if progress is not None:
+            progress.start(
+                len(tasks),
+                sum(max(0, task.entry.size or 0) for task in tasks),
+            )
+        try:
+            outcomes = run_jobs(
+                tasks,
+                do_hash,
+                maximum=limits.maximum,
+                initial=limits.initial,
+                job_weight=weight,
+            )
+        finally:
+            if progress is not None:
+                progress.stop()
         errors: list[str] = []
         hashed_bytes = 0
         hashed_files = 0

@@ -1,4 +1,18 @@
-"""Bounded dynamic worker pool and throughput controller."""
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Bounded worker pool, hardware sizing, and throughput controller."""
 
 from __future__ import annotations
 
@@ -23,10 +37,11 @@ class WorkerLimits:
     initial: int
     logical_cpus: int
     available_memory: int | None
+    total_memory: int | None
 
 
-def available_memory_bytes() -> int | None:
-    """Return available physical memory without stressing the machine."""
+def memory_info() -> tuple[int | None, int | None]:
+    """Return (total, available) physical memory bytes, best effort."""
     if os.name == "nt":
         class _MemoryStatusEx(ctypes.Structure):
             _fields_ = [
@@ -45,25 +60,34 @@ def available_memory_bytes() -> int | None:
         status.dwLength = ctypes.sizeof(status)
         try:
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return int(status.ullAvailPhys)
+                return int(status.ullTotalPhys), int(status.ullAvailPhys)
         except (AttributeError, OSError):
-            return None
-        return None
+            return None, None
+        return None, None
+    total = available = None
     try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        if pages > 0 and page_size > 0:
-            return int(pages * page_size)
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        total_pages = int(os.sysconf("SC_PHYS_PAGES"))
+        if total_pages > 0 and page_size > 0:
+            total = total_pages * page_size
+        try:
+            available = int(os.sysconf("SC_AVPHYS_PAGES")) * page_size
+        except (ValueError, OSError, AttributeError):
+            pass
     except (ValueError, OSError, AttributeError):
         pass
-    return None
+    return total, available
+
+
+def available_memory_bytes() -> int | None:
+    return memory_info()[1]
 
 
 def worker_limits(phase: str, *, jobs: int | None = None) -> WorkerLimits:
     """Size a phase from CPU, available memory, and the optional user cap."""
     logical = os.process_cpu_count() or os.cpu_count() or 1
-    per_worker = 4 * _MIB if phase == "transfer" else 2 * _MIB
-    available = available_memory_bytes()
+    per_worker = 2 * _MIB
+    total, available = memory_info()
     cpu_cap = min(32, max(1, 2 * logical))
     mem_cap = 32
     if available is not None:
@@ -79,12 +103,13 @@ def worker_limits(phase: str, *, jobs: int | None = None) -> WorkerLimits:
         initial=initial,
         logical_cpus=logical,
         available_memory=available,
+        total_memory=total,
     )
 
 
 @dataclass(slots=True)
 class AdaptiveController:
-    """EWMA/AIMD controller that adjusts target workers by one per window."""
+    """EWMA/AIMD controller used by the hash-table phase."""
 
     minimum: int
     maximum: int
@@ -146,27 +171,27 @@ class AdaptiveController:
         if throughput <= previous_ewma * 0.88:
             self._decline_streak += 1
             if self._decline_streak >= 2 and self.target > self.minimum:
-                previous = self.target
                 self.target = max(self.minimum, self.target - 1)
                 self._ewma = throughput
                 self._probe_baseline = None
                 self._probe_from = None
                 self._decline_streak = 0
-                _ = previous
                 return self.target
         else:
             self._decline_streak = 0
         return self.target
 
 
-class _Pool:
+class TaskPool:
+    """Bounded worker pool whose target concurrency can change at runtime."""
+
     def __init__(
         self,
         fn: Callable[[T], R],
         *,
         maximum: int,
         initial: int,
-        weight: Callable[[T], int] | None,
+        weight: Callable[[T], int] | None = None,
     ) -> None:
         self._fn = fn
         self._maximum = max(1, maximum)
@@ -182,6 +207,27 @@ class _Pool:
         self._stats_lock = threading.Lock()
         self._completed_bytes = 0
         self._completed_jobs = 0
+
+    @property
+    def maximum(self) -> int:
+        return self._maximum
+
+    @property
+    def target(self) -> int:
+        with self._cond:
+            return self._target
+
+    @property
+    def active(self) -> int:
+        with self._cond:
+            return self._active
+
+    @property
+    def queue_waiting(self) -> int:
+        return self._queue.qsize()
+
+    def backlog(self) -> bool:
+        return not self._queue.empty() or self.active > 0
 
     def _spawn_locked(self) -> None:
         while len(self._threads) < self._target:
@@ -204,23 +250,9 @@ class _Pool:
             self._target = value
             self._spawn_locked()
 
-    @property
-    def target(self) -> int:
-        with self._cond:
-            return self._target
-
-    @property
-    def active(self) -> int:
-        with self._cond:
-            return self._active
-
-    def backlog(self) -> bool:
-        return not self._queue.empty() or self.active > 0
-
     def snapshot_stats(self) -> tuple[int, int]:
         with self._stats_lock:
-            data = (self._completed_bytes, self._completed_jobs)
-        return data
+            return self._completed_bytes, self._completed_jobs
 
     def finish_submission(self) -> None:
         self._done.set()
@@ -235,10 +267,9 @@ class _Pool:
                 if self._done.is_set():
                     return
                 continue
-            weight = 1
             try:
-                if self._weight is not None:
-                    weight = max(1, int(self._weight(job)))
+                weight = int(self._weight(job)) if self._weight is not None else 1
+                weight = max(1, weight)
             except Exception:
                 weight = 1
             with self._cond:
@@ -248,7 +279,7 @@ class _Pool:
             try:
                 value = self._fn(job)
                 outcome = JobOutcome(item=job, value=value, error=None)
-            except BaseException as exc:  # record worker failures for the caller
+            except BaseException as exc:
                 outcome = JobOutcome(item=job, value=None, error=exc)
             finally:
                 with self._cond:
@@ -287,15 +318,14 @@ def run_jobs(
     window_seconds: float = 0.5,
     cancel_event: threading.Event | None = None,
 ) -> list:
-    """Run jobs in a bounded, dynamically sized pool and return all outcomes."""
+    """Run all jobs in a bounded dynamically sized pool, returning outcomes."""
     maximum = max(1, maximum)
-    start = max(1, min(initial if initial is not None else min(4, maximum), maximum))
-    pool = _Pool(fn, maximum=maximum, initial=start, weight=job_weight)
-    controller = AdaptiveController(
-        minimum=1,
-        maximum=maximum,
-        target=start,
+    start = max(
+        1,
+        min(initial if initial is not None else min(4, maximum), maximum),
     )
+    pool = TaskPool(fn, maximum=maximum, initial=start, weight=job_weight)
+    controller = AdaptiveController(minimum=1, maximum=maximum, target=start)
     stop_monitor = threading.Event()
     pool.start()
 
