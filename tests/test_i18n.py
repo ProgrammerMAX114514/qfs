@@ -73,7 +73,6 @@ def test_normalize_and_detect_language() -> None:
     assert normalize_language("zh-Hant") is Language.ZH_TW
     assert normalize_language("zh-HK") is Language.ZH_HK
     assert normalize_language("zh-MO") is Language.ZH_HK
-    assert normalize_language("en-GB") is Language.EN_US
     assert normalize_language("ZH-tW") is Language.ZH_TW
     assert normalize_language("en-GB") is None
     assert normalize_language("en_Uf") is None

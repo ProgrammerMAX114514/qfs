@@ -1362,6 +1362,87 @@ def _load_catalog() -> None:
         hk="{done}/{total} 檔案",
     )
 
+    # ---- plan pager ---------------------------------------------------
+    _register(
+        "不启用翻页器，直接输出计划",
+        en="Disable the pager and print the plan directly",
+        tw="不啟用翻頁器，直接輸出計畫",
+        hk="不啟用翻頁器，直接輸出計劃",
+    )
+    _register(
+        "第 {start}-{end}/{total} 行（{percent}%）",
+        en="Lines {start}-{end} of {total} ({percent}%)",
+        tw="第 {start}-{end}/{total} 行（{percent}%）",
+        hk="第 {start}-{end}/{total} 行（{percent}%）",
+    )
+    _register(
+        "空格/PageDown 下一页  B 上一页  J/K/↑↓ 滚动  D/U 半页  G 末尾  H 帮助  Q 退出",
+        en="Space/PageDown next  B previous  J/K/↑↓ scroll  D/U half-page  G end  H help  Q quit",
+        tw="空格/PageDown 下一頁  B 上一頁  J/K/↑↓ 捲動  D/U 半頁  G 結尾  H 說明  Q 離開",
+        hk="空格/PageDown 下一頁  B 上一頁  J/K/↑↓ 捲動  D/U 半頁  G 結尾  H 說明  Q 離開",
+    )
+    _register("H 帮助  Q 退出", en="H help  Q quit", tw="H 說明  Q 離開", hk="H 說明  Q 離開")
+    _register(
+        "按任意键返回计划",
+        en="Press any key to return to the plan",
+        tw="按任意鍵返回計畫",
+        hk="按任意鍵返回計劃",
+    )
+    _register(
+        "翻页按键说明",
+        en="Pager key reference",
+        tw="翻頁按鍵說明",
+        hk="翻頁按鍵說明",
+    )
+    _register(
+        "空格 / PageDown / F：下一页",
+        en="Space / PageDown / F: next page",
+        tw="空格 / PageDown / F：下一頁",
+        hk="空格 / PageDown / F：下一頁",
+    )
+    _register(
+        "B / PageUp：上一页",
+        en="B / PageUp: previous page",
+        tw="B / PageUp：上一頁",
+        hk="B / PageUp：上一頁",
+    )
+    _register(
+        "J / ↓ / Enter 与 K / ↑：逐行滚动",
+        en="J / ↓ / Enter and K / ↑: scroll one line",
+        tw="J / ↓ / Enter 與 K / ↑：逐行捲動",
+        hk="J / ↓ / Enter 與 K / ↑：逐行捲動",
+    )
+    _register(
+        "D / U：向下 / 向上半页",
+        en="D / U: half page down / up",
+        tw="D / U：向下 / 向上半頁",
+        hk="D / U：向下 / 向上半頁",
+    )
+    _register(
+        "G / End 与 g / Home：跳到末尾 / 开头",
+        en="G / End and g / Home: jump to end / start",
+        tw="G / End 與 g / Home：跳到結尾 / 開頭",
+        hk="G / End 與 g / Home：跳到結尾 / 開頭",
+    )
+    _register(
+        "H / ?：打开或关闭本说明",
+        en="H / ?: open or close this help",
+        tw="H / ?：開啟或關閉本說明",
+        hk="H / ?：開啟或關閉本說明",
+    )
+    _register(
+        "Q / Esc / Ctrl-C：退出翻页器",
+        en="Q / Esc / Ctrl-C: exit the pager",
+        tw="Q / Esc / Ctrl-C：離開翻頁器",
+        hk="Q / Esc / Ctrl-C：離開翻頁器",
+    )
+    _register(
+        "终端缩放时会自动重新换行并保持当前位置",
+        en="The terminal width is re-wrapped automatically on resize while keeping your position",
+        tw="終端機寬度變更時會自動重新換行並保持目前位置",
+        hk="終端機寬度變更時會自動重新換行並保持目前位置",
+    )
+
     # ---- CLI -----------------------------------------------------------
     _register(
         "着色策略：auto 自动、always 总是、never 关闭",
