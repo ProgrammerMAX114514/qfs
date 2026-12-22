@@ -75,6 +75,9 @@ def test_normalize_and_detect_language() -> None:
     assert normalize_language("zh-MO") is Language.ZH_HK
     assert normalize_language("en-GB") is Language.EN_US
     assert normalize_language("ZH-tW") is Language.ZH_TW
+    assert normalize_language("en-GB") is None
+    assert normalize_language("en_Uf") is None
+    assert normalize_language("zh_XX") is None
     assert normalize_language("Fr-FR") is None
     assert parse_language_option("AUTO") is None
     assert parse_language_option("auto") is None
@@ -140,6 +143,12 @@ def test_normalize_and_detect_language() -> None:
         is Language.EN_US
     )
     assert (
+        detect_language(
+            {"LANG": "en_GB.UTF-8"}, system_locale_provider=lambda: "zh-CN"
+        )
+        is Language.EN_US
+    )
+    assert (
         detect_language({}, system_locale_provider=lambda: None)
         is Language.EN_US
     )
@@ -170,6 +179,10 @@ def test_unsupported_language_falls_back_to_auto(monkeypatch) -> None:
         )
         invalid = _resolve_initial_language("fr-FR")
         assert invalid == "fr-FR"
+        assert current_language() is Language.ZH_TW
+
+        invalid = _resolve_initial_language("en_Uf")
+        assert invalid == "en_Uf"
         assert current_language() is Language.ZH_TW
 
         assert _resolve_initial_language("EN_us") is None

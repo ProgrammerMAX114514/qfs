@@ -60,7 +60,7 @@ def _split_locale(raw: str) -> tuple[str, str]:
 
 
 def normalize_language(tag: str | None) -> Language | None:
-    """Map a locale tag to a supported language, or None if unrecognized."""
+    """Map a supported locale tag or alias to a language, else None."""
     if tag is None:
         return None
     language, region = _split_locale(tag)
@@ -69,9 +69,13 @@ def normalize_language(tag: str | None) -> Language | None:
             return Language.ZH_TW
         if region in ("hk", "mo"):
             return Language.ZH_HK
-        return Language.ZH_CN
+        if region in ("", "cn", "sg", "hans"):
+            return Language.ZH_CN
+        return None
     if language == "en":
-        return Language.EN_US
+        if region in ("", "us"):
+            return Language.EN_US
+        return None
     return None
 
 
