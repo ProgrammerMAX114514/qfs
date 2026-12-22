@@ -14,9 +14,61 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
 from qfs.i18n import Language, current_language, set_language
+from tests.session_support import (
+    TestDirError,
+    choose_test_root,
+    cleanup_test_root,
+)
+
+_TEST_ROOT_KEY = pytest.StashKey[Path]()
+_SESSION_KEY = pytest.StashKey[object]()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Require an explicit test directory and point tmp_path at it."""
+    raw_basetemp = config.getoption("basetemp")
+    try:
+        root = choose_test_root(raw_basetemp, os.environ)
+    except TestDirError as exc:
+        raise pytest.UsageError(str(exc)) from None
+    root.mkdir(parents=True, exist_ok=True)
+    config.option.basetemp = str(root)
+    config.stash[_TEST_ROOT_KEY] = root
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    try:
+        session.config.stash[_TEST_ROOT_KEY]
+    except KeyError:
+        return
+    session.config.stash[_SESSION_KEY] = session
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    try:
+        root = config.stash[_TEST_ROOT_KEY]
+        session = config.stash[_SESSION_KEY]
+    except KeyError:
+        return
+    all_passed = (
+        int(getattr(session, "exitstatus", 1)) == 0
+        and int(getattr(session, "testsfailed", 0)) == 0
+    )
+    if all_passed:
+        error = cleanup_test_root(root)
+        if error is None:
+            print(f"测试全部通过，已自动清理测试目录：{root}", flush=True)
+        else:
+            print(f"警告：清理测试目录失败：{root}：{error}", flush=True)
+    else:
+        print(f"测试未全部通过，测试文件保留在：{root}", flush=True)
 
 
 @pytest.fixture(autouse=True)
