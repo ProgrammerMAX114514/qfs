@@ -152,6 +152,35 @@ def test_type_conflict_aborts_then_force_quarantines_and_replaces(tmp_path) -> N
     assert not quarantine.exists() or not any(quarantine.iterdir())
 
 
+def test_type_conflict_dir_over_file_force_replaces_with_dir(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "node/child.txt", b"child")
+    write_file(dst, "node", b"old file")
+    rules = ExcludeRules(())
+
+    with pytest.raises(PlanError):
+        _sync(src, dst, rules, retries=0)
+    assert (dst / "node").is_file()
+
+    result = _sync(
+        src,
+        dst,
+        rules,
+        delete=True,
+        force=True,
+        yes=True,
+        retries=0,
+    )
+    assert result.exit_code == 0
+    assert (dst / "node").is_dir()
+    assert (dst / "node" / "child.txt").read_bytes() == b"child"
+    quarantine = dst / ".qfs" / "quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
 def test_transfer_failure_skips_mirror_delete_and_keeps_extra(tmp_path, monkeypatch) -> None:
     src = tmp_path / "src"
     dst = tmp_path / "dst"

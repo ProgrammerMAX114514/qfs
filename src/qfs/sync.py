@@ -55,6 +55,7 @@ from qfs.models import (
     HashSnapshot,
     Role,
     SyncPlan,
+    TransferItem,
 )
 from qfs.output import Console
 from qfs.planner import (
@@ -605,6 +606,18 @@ def _sync_locked(
                 for obstacle in obstacle_keys
             )
         ]
+        planned_transfer_keys = {item.entry.path_key for item in plan.transfers}
+        for conflict in obstacles:
+            if conflict.src_kind is not EntryKind.FILE:
+                continue
+            if conflict.path_key in planned_transfer_keys:
+                continue
+            src_entry = src_snapshot.entries.get(conflict.path_key)
+            if src_entry is None or src_entry.kind is not EntryKind.FILE:
+                raise PlanError(f"冲突源条目已缺失：{conflict.rel_path}")
+            plan.transfers.append(TransferItem(entry=src_entry, overwrite=False))
+            planned_transfer_keys.add(conflict.path_key)
+        plan.transfers.sort(key=lambda item: item.entry.rel_path)
     emit_plan(emit, plan, delete=delete, obstacles=obstacles)
 
     if dry_run:
