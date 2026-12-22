@@ -44,7 +44,7 @@ qfs sync SRC DST --lang zh_TW
 $env:QFS_LANG = "zh_HK"; qfs plan SRC DST
 ```
 
-`zh`、`zh_CN`、`zh-CN`、`zh-Hans` 等映射到简体中文；`zh-TW`/`zh-Hant` 映射到 `zh_TW`；`zh-HK`/`zh-MO` 映射到 `zh_HK`；其他英文区域使用 `en_US`。`--help` 与参数错误也会使用当前选择的语言。
+`zh`、`zh_CN`、`zh-CN`、`zh-Hans` 等映射到简体中文；`zh-TW`/`zh-Hant` 映射到 `zh_TW`；`zh-HK`/`zh-MO` 映射到 `zh_HK`；其他英文区域使用 `en_US`。语言值不区分大小写（如 `--lang ZH_tw`、`--lang eN_uS`、`--lang AUTO`）。若 `--lang` 或 `QFS_LANG` 指定了不支持/不存在的语言，会向标准错误输出一行警告并回退到自动探测，命令继续执行而不是因语言参数报错退出。`--help` 与参数错误也会使用当前选择的语言。
 
 ### `qfs sync`
 

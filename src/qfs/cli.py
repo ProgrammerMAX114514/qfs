@@ -28,9 +28,8 @@ from qfs.exclude import ExcludeRules
 from qfs.fs import ensure_roots_distinct, locked_roots, validate_root
 from qfs.hashing import hash_root
 from qfs.i18n import (
-    SUPPORTED_LANGUAGES,
-    Language,
     detect_language,
+    first_invalid_language_override,
     parse_language_option,
     set_language,
     tr,
@@ -42,9 +41,7 @@ from qfs.sync import emit_plan, sync_roots
 from qfs.tables import load_snapshot
 from qfs.ui import HashProgressUI
 
-_LANGUAGE_CHOICES = ("auto",) + tuple(
-    language.value for language in SUPPORTED_LANGUAGES
-)
+_LANGUAGE_METAVAR = "{auto,en_US,zh_CN,zh_TW,zh_HK}"
 
 
 def _positive_int(text: str) -> int:
@@ -65,18 +62,6 @@ def _nonnegative_int(text: str) -> int:
     if value < 0:
         raise argparse.ArgumentTypeError(tr("必须是非负整数"))
     return value
-
-
-def _language_value(text: str) -> str:
-    try:
-        language = parse_language_option(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(
-            tr(
-                "不支持的语言：{value}（可选 auto、en_US、zh_CN、zh_TW、zh_HK）"
-            ).format(value=text)
-        ) from None
-    return "auto" if language is None else language.value
 
 
 class _LocalizedHelpFormatter(argparse.HelpFormatter):
@@ -119,6 +104,7 @@ class _LocalizedArgumentParser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs) -> None:
         kwargs.setdefault("formatter_class", _LocalizedHelpFormatter)
         kwargs.setdefault("add_help", False)
+        kwargs.setdefault("allow_abbrev", False)
         super().__init__(*args, **kwargs)
         self.add_argument(
             "-h",
@@ -153,8 +139,7 @@ def _add_color_option(parser: argparse.ArgumentParser, *, top: bool) -> None:
 
 def _add_language_option(parser: argparse.ArgumentParser, *, top: bool) -> None:
     kwargs: dict[str, object] = {
-        "type": _language_value,
-        "choices": _LANGUAGE_CHOICES,
+        "metavar": _LANGUAGE_METAVAR,
         "help": tr("界面语言：auto 自动，或 en_US、zh_CN、zh_TW、zh_HK"),
     }
     if top:
@@ -344,16 +329,23 @@ def _prescan_language(argv: Sequence[str]) -> str | None:
     return value
 
 
-def _apply_prescanned_language(requested: str | None) -> None:
-    if requested is None:
+def _resolve_initial_language(requested: str | None) -> str | None:
+    """Apply --lang/QFS_LANG/system detection; return an invalid override."""
+    if requested is not None:
+        try:
+            parsed = parse_language_option(requested)
+        except ValueError:
+            set_language(detect_language())
+            return requested
+        if parsed is not None:
+            set_language(parsed)
+            return None
+        invalid = first_invalid_language_override()
         set_language(detect_language())
-        return
-    try:
-        language = parse_language_option(requested)
-    except ValueError:
-        set_language(detect_language())
-        return
-    set_language(detect_language() if language is None else language)
+        return invalid
+    invalid = first_invalid_language_override()
+    set_language(detect_language())
+    return invalid
 
 
 def _command_hash(args: argparse.Namespace, console: Console) -> int:
@@ -464,12 +456,18 @@ def _command_sync(args: argparse.Namespace, console: Console) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
-    _apply_prescanned_language(_prescan_language(raw_args))
+    invalid_language = _resolve_initial_language(_prescan_language(raw_args))
     prescanned = _prescan_color(raw_args)
     parser_color = prescanned is not ColorMode.NEVER and not (
         prescanned is ColorMode.AUTO and os.environ.get("NO_COLOR") is not None
     )
     console = Console(color_mode=prescanned)
+    if invalid_language is not None:
+        console.error(
+            tr("警告：不支持的语言“{value}”，已回退到自动模式。").format(
+                value=invalid_language
+            )
+        )
     parser = build_parser(color=parser_color, console=console)
     saved_force = os.environ.get("FORCE_COLOR")
     saved_no_color = os.environ.get("NO_COLOR")

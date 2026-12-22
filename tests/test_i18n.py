@@ -20,10 +20,12 @@ from pathlib import Path
 
 import pytest
 
+from qfs import cli as cli_module
 from qfs import i18n
-from qfs.cli import build_parser
+from qfs.cli import _resolve_initial_language, build_parser
 from qfs.i18n import (
     Language,
+    current_language,
     detect_language,
     has_translation,
     normalize_language,
@@ -72,9 +74,13 @@ def test_normalize_and_detect_language() -> None:
     assert normalize_language("zh-HK") is Language.ZH_HK
     assert normalize_language("zh-MO") is Language.ZH_HK
     assert normalize_language("en-GB") is Language.EN_US
-    assert normalize_language("fr-FR") is None
+    assert normalize_language("ZH-tW") is Language.ZH_TW
+    assert normalize_language("Fr-FR") is None
+    assert parse_language_option("AUTO") is None
     assert parse_language_option("auto") is None
     assert parse_language_option("zh_tw") is Language.ZH_TW
+    assert parse_language_option("EN_us") is Language.EN_US
+    assert parse_language_option("ZH-HK") is Language.ZH_HK
     with pytest.raises(ValueError):
         parse_language_option("fr_FR")
 
@@ -110,6 +116,26 @@ def test_normalize_and_detect_language() -> None:
         is Language.ZH_CN
     )
     assert (
+        detect_language(
+            {"QFS_LANG": "xx_YY", "LANG": "zh_CN"},
+            system_locale_provider=lambda: "en-US",
+        )
+        is Language.ZH_CN
+    )
+    assert (
+        detect_language(
+            {"QFS_LANG": "not_a_language"},
+            system_locale_provider=lambda: "zh-HK",
+        )
+        is Language.ZH_HK
+    )
+    assert i18n.first_invalid_language_override({"QFS_LANG": "EN_us"}) is None
+    assert i18n.first_invalid_language_override({"QFS_LANG": "AUTO"}) is None
+    assert (
+        i18n.first_invalid_language_override({"QFS_LANG": "Bad_Lang"})
+        == "Bad_Lang"
+    )
+    assert (
         detect_language({"LANG": "fr_FR"}, system_locale_provider=lambda: None)
         is Language.EN_US
     )
@@ -134,6 +160,42 @@ def test_catalog_covers_literal_keys_and_placeholders() -> None:
             rendered = tr(key)
             assert rendered
             assert _fields(rendered) == expected, (language, key)
+
+
+def test_unsupported_language_falls_back_to_auto(monkeypatch) -> None:
+    try:
+        monkeypatch.delenv("QFS_LANG", raising=False)
+        monkeypatch.setattr(
+            cli_module, "detect_language", lambda: Language.ZH_TW
+        )
+        invalid = _resolve_initial_language("fr-FR")
+        assert invalid == "fr-FR"
+        assert current_language() is Language.ZH_TW
+
+        assert _resolve_initial_language("EN_us") is None
+        assert current_language() is Language.EN_US
+
+        assert _resolve_initial_language("AUTO") is None
+        assert current_language() is Language.ZH_TW
+
+        monkeypatch.setenv("QFS_LANG", "xx_YY")
+        invalid = _resolve_initial_language(None)
+        assert invalid == "xx_YY"
+        assert current_language() is Language.ZH_TW
+
+        set_language(Language.EN_US)
+        warning = tr(
+            "警告：不支持的语言“{value}”，已回退到自动模式。"
+        ).format(value="xx_YY")
+        assert warning == (
+            'Warning: unsupported language "xx_YY"; falling back to auto mode.'
+        )
+        set_language(Language.ZH_TW)
+        assert "已回退至自動模式" in tr(
+            "警告：不支持的语言“{value}”，已回退到自动模式。"
+        ).format(value="xx_YY")
+    finally:
+        set_language(Language.ZH_CN)
 
 
 def test_language_switch_and_color_prefixes() -> None:

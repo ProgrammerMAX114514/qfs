@@ -158,6 +158,21 @@ def _language_from_env_value(value: str) -> Language | None:
     return Language.EN_US
 
 
+def first_invalid_language_override(
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    """Return an invalid explicit QFS_LANG value, if one is configured."""
+    values = os.environ if env is None else env
+    raw = values.get("QFS_LANG")
+    if not raw or not raw.strip() or raw.strip().lower() == "auto":
+        return None
+    try:
+        parse_language_option(raw)
+    except ValueError:
+        return raw.strip()
+    return None
+
+
 def detect_language(
     env: Mapping[str, str] | None = None,
     *,
@@ -165,7 +180,13 @@ def detect_language(
 ) -> Language:
     """Detect the interface language from environment and OS locale."""
     values = os.environ if env is None else env
-    for name in ("QFS_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+    qfs_raw = values.get("QFS_LANG")
+    if qfs_raw and qfs_raw.strip() and qfs_raw.strip().lower() != "auto":
+        explicit = normalize_language(qfs_raw)
+        if explicit is not None:
+            return explicit
+        # Unsupported QFS_LANG is skipped; auto detection continues below.
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
         raw = values.get(name)
         if raw:
             language = _language_from_env_value(raw)
@@ -1512,6 +1533,12 @@ def _load_catalog() -> None:
     _register("未知命令：{command}", en="Unknown command: {command}", tw="未知命令：{command}", hk="未知命令：{command}")
     _register("错误：{message}", en="Error: {message}", tw="錯誤：{message}", hk="錯誤：{message}")
     _register("错误：已中断。", en="Error: interrupted.", tw="錯誤：已中斷。", hk="錯誤：已中斷。")
+    _register(
+        "警告：不支持的语言“{value}”，已回退到自动模式。",
+        en='Warning: unsupported language "{value}"; falling back to auto mode.',
+        tw="警告：不支援的語言「{value}」，已回退至自動模式。",
+        hk="警告：不支援的語言「{value}」，已回退至自動模式。",
+    )
 
     # ---- localised argparse built-ins ---------------------------------
     _register(
