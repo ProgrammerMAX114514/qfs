@@ -28,6 +28,7 @@ import blake3
 from qfs.concurrency import run_jobs, worker_limits
 from qfs.errors import ScanError, TableError
 from qfs.exclude import ExcludeRules
+from qfs.i18n import tr
 from qfs.fs import (
     _stat_is_reparse,
     api_path,
@@ -78,26 +79,28 @@ def _compute_digest(path: Path, size: int, threads: int) -> bytes:
 def hash_file_stable(path: Path, *, threads: int = 1) -> tuple[bytes, os.stat_result]:
     """Hash a regular file, retrying if its identity or metadata changes."""
     raw = api_path(path)
-    last_problem = "文件在读取期间持续变化"
+    last_problem = tr("文件在读取期间持续变化")
     for _ in range(3):
         try:
             before = os.lstat(raw)
         except OSError as exc:
-            raise ScanError(f"无法读取文件元数据：{exc}") from exc
+            raise ScanError(
+                tr("无法读取文件元数据：{exc}").format(exc=exc)
+            ) from exc
         if _stat_is_reparse(before) or not stat.S_ISREG(before.st_mode):
-            raise ScanError("路径不再是普通文件")
+            raise ScanError(tr("路径不再是普通文件"))
         try:
             digest = _compute_digest(path, before.st_size, threads)
             after = os.lstat(raw)
         except OSError as exc:
-            last_problem = f"读取失败：{exc}"
+            last_problem = tr("读取失败：{exc}").format(exc=exc)
             continue
         except Exception as exc:
-            last_problem = f"哈希计算失败：{exc}"
+            last_problem = tr("哈希计算失败：{exc}").format(exc=exc)
             continue
         if _stat_signature(before) == _stat_signature(after):
             return digest, after
-        last_problem = "文件在计算期间发生变化"
+        last_problem = tr("文件在计算期间发生变化")
     raise ScanError(last_problem)
 
 
@@ -135,7 +138,7 @@ def hash_root(
     old = _load_old_snapshot(root, role)
     scanned = scan_tree(root, rules)
     if scanned.errors:
-        raise ScanError("扫描未能生成完整哈希表。", scanned.errors)
+        raise ScanError(tr("扫描未能生成完整哈希表。"), scanned.errors)
 
     entries: dict[str, Entry] = {}
     tasks: list[HashTask] = []
@@ -226,13 +229,17 @@ def hash_root(
                 continue
             result = outcome.value
             if not isinstance(result, Entry):
-                errors.append(f"{task.entry.rel_path}: 哈希结果类型异常")
+                errors.append(
+                    tr("{path}: 哈希结果类型异常").format(
+                        path=task.entry.rel_path
+                    )
+                )
                 continue
             entries[result.path_key] = result
             hashed_files += 1
             hashed_bytes += result.size or 0
         if errors:
-            raise ScanError("哈希计算未能生成完整哈希表。", errors)
+            raise ScanError(tr("哈希计算未能生成完整哈希表。"), errors)
     else:
         hashed_bytes = 0
         hashed_files = 0

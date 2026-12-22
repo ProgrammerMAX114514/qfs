@@ -1,0 +1,1571 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Interface language detection and message catalog."""
+
+from __future__ import annotations
+
+import ctypes
+import locale
+import os
+import threading
+from collections.abc import Callable, Mapping
+from enum import StrEnum
+
+
+class Language(StrEnum):
+    EN_US = "en_US"
+    ZH_CN = "zh_CN"
+    ZH_TW = "zh_TW"
+    ZH_HK = "zh_HK"
+
+
+SUPPORTED_LANGUAGES = (
+    Language.EN_US,
+    Language.ZH_CN,
+    Language.ZH_TW,
+    Language.ZH_HK,
+)
+
+_LOCK = threading.Lock()
+_current = Language.EN_US
+
+
+def _split_locale(raw: str) -> tuple[str, str]:
+    text = raw.strip()
+    if not text:
+        return "", ""
+    text = text.split(":", 1)[0]
+    for separator in (".", "@"):
+        if separator in text:
+            text = text.split(separator, 1)[0]
+    text = text.replace("-", "_").strip("_")
+    parts = [part for part in text.split("_") if part]
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0].lower(), ""
+    return parts[0].lower(), parts[1].lower()
+
+
+def normalize_language(tag: str | None) -> Language | None:
+    """Map a locale tag to a supported language, or None if unrecognized."""
+    if tag is None:
+        return None
+    language, region = _split_locale(tag)
+    if language == "zh":
+        if region in ("tw", "hant"):
+            return Language.ZH_TW
+        if region in ("hk", "mo"):
+            return Language.ZH_HK
+        return Language.ZH_CN
+    if language == "en":
+        return Language.EN_US
+    return None
+
+
+def parse_language_option(value: str) -> Language | None:
+    """Strict parser for --lang; returns None for auto."""
+    text = value.strip()
+    if text.lower() == "auto":
+        return None
+    language = normalize_language(text)
+    if language is None:
+        raise ValueError(value)
+    return language
+
+
+def set_language(language: Language | str) -> Language:
+    global _current
+    resolved = (
+        language
+        if isinstance(language, Language)
+        else normalize_language(str(language))
+    )
+    if resolved is None:
+        raise ValueError(f"unsupported language: {language!r}")
+    with _LOCK:
+        _current = resolved
+    return resolved
+
+
+def current_language() -> Language:
+    with _LOCK:
+        return _current
+
+
+def _windows_system_locale() -> str | None:
+    try:
+        kernel32 = ctypes.windll.kernel32
+        buffer = ctypes.create_unicode_buffer(85)
+        if kernel32.GetUserDefaultLocaleName(buffer, len(buffer)):
+            return buffer.value
+    except Exception:
+        pass
+    try:
+        lcid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+        if lcid:
+            name = locale.windows_locale.get(int(lcid))
+            if name:
+                return name
+    except Exception:
+        pass
+    return None
+
+
+def _posix_system_locale() -> str | None:
+    try:
+        primary, _encoding = locale.getlocale(locale.LC_CTYPE)
+    except (ValueError, locale.Error):
+        primary = None
+    if primary:
+        return primary
+    try:
+        code = locale.getlocale()[0]
+    except (ValueError, locale.Error):
+        code = None
+    return code
+
+
+def system_locale() -> str | None:
+    """Return the operating system user-interface locale when available."""
+    if os.name == "nt":
+        value = _windows_system_locale()
+        if value:
+            return value
+    return _posix_system_locale()
+
+
+def _language_from_env_value(value: str) -> Language | None:
+    stripped = value.strip()
+    if not stripped or stripped.lower() == "auto":
+        return None
+    language = normalize_language(stripped)
+    if language is not None:
+        return language
+    # The interface has no translation for other languages; use English.
+    return Language.EN_US
+
+
+def detect_language(
+    env: Mapping[str, str] | None = None,
+    *,
+    system_locale_provider: Callable[[], str | None] | None = None,
+) -> Language:
+    """Detect the interface language from environment and OS locale."""
+    values = os.environ if env is None else env
+    for name in ("QFS_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        raw = values.get(name)
+        if raw:
+            language = _language_from_env_value(raw)
+            if language is not None:
+                return language
+    language_list = values.get("LANGUAGE")
+    if language_list:
+        for item in language_list.split(":"):
+            language = _language_from_env_value(item)
+            if language is not None:
+                return language
+    provider = system_locale_provider or system_locale
+    try:
+        detected = provider()
+    except Exception:
+        detected = None
+    if detected:
+        language = normalize_language(detected)
+        if language is not None:
+            return language
+    return Language.EN_US
+
+
+_CATALOG: dict[Language, dict[str, str]] = {
+    Language.EN_US: {},
+    Language.ZH_TW: {},
+    Language.ZH_HK: {},
+}
+
+_EN = _CATALOG[Language.EN_US]
+_ZH_TW = _CATALOG[Language.ZH_TW]
+_ZH_HK = _CATALOG[Language.ZH_HK]
+
+# Each entry is keyed by the zh_CN source text. The zh_CN output is the key
+# itself, so every Chinese message stays byte-for-byte identical to the
+# original dictionary/format pairs.
+_TRANSLATIONS: dict[str, dict[str, str]] = {}
+
+
+def _register(
+    key: str,
+    *,
+    en: str,
+    tw: str | None = None,
+    hk: str | None = None,
+) -> None:
+    _TRANSLATIONS[key] = {
+        "en_US": en,
+        "zh_TW": tw if tw is not None else en,
+        "zh_HK": hk if hk is not None else (tw if tw is not None else en),
+    }
+
+
+def _load_catalog() -> None:
+    # ---- prefixes used by the colorizer --------------------------------
+    _register("错误：", en="Error: ", tw="錯誤：", hk="錯誤：")
+    _register("警告：", en="Warning: ", tw="警告：", hk="警告：")
+    _register("同步完成：", en="Sync complete: ", tw="同步完成：", hk="同步完成：")
+    _register("完成：", en="Done: ", tw="完成：", hk="完成：")
+    _register("同步计划：", en="Sync plan:", tw="同步計畫：", hk="同步計劃：")
+    _register("同步结束：", en="Sync finished: ", tw="同步結束：", hk="同步結束：")
+    _register(
+        "同步未完全成功",
+        en="Sync did not complete successfully",
+        tw="同步未完全成功",
+        hk="同步未完全成功",
+    )
+    _register("干跑结束", en="Dry run complete", tw="預演結束", hk="預演結束")
+    _register("输入 y 确认", en="Type y to confirm", tw="輸入 y 確認", hk="輸入 y 確認")
+    _register("提示：", en="Hint: ", tw="提示：", hk="提示：")
+    _register("隔离区保留在", en="Quarantine area kept at", tw="隔離區保留在", hk="隔離區保留在")
+    _register(
+        "因存在失败",
+        en="Because of failures",
+        tw="因有失敗",
+        hk="因有失敗",
+    )
+    _register("说明：", en="Note: ", tw="說明：", hk="說明：")
+    _register("- 删除", en="- Delete", tw="- 刪除", hk="- 刪除")
+    _register("- 隔离", en="- Quarantine", tw="- 隔離", hk="- 隔離")
+    _register("正在建立", en="Building ", tw="正在建立", hk="正在建立")
+    _register("正在", en="Building ", tw="正在", hk="正在")
+    _register("问题", en="problem", tw="問題", hk="問題")
+
+    # ---- planner ------------------------------------------------------
+    _register(
+        "规划时第一张表必须是 src 角色。",
+        en="When planning, the first table must have the src role.",
+        tw="規劃時第一張表必須是 src 角色。",
+        hk="規劃時第一張表必須是 src 角色。",
+    )
+    _register(
+        "规划时第二张表必须是 dst 角色。",
+        en="When planning, the second table must have the dst role.",
+        tw="規劃時第二張表必須是 dst 角色。",
+        hk="規劃時第二張表必須是 dst 角色。",
+    )
+    _register(
+        "两端哈希表的排除规则不一致；请用相同的 --exclude 参数重新执行 qfs hash。",
+        en="The exclusion rules differ between the two hash tables; rerun qfs hash with the same --exclude options.",
+        tw="兩端雜湊表的排除規則不一致；請使用相同的 --exclude 參數重新執行 qfs hash。",
+        hk="兩端雜湊表的排除規則不一致；請以相同的 --exclude 參數重新執行 qfs hash。",
+    )
+    _register(
+        "{path}（src={src}，dst={dst}）",
+        en="{path} (src={src}, dst={dst})",
+        tw="{path}（src={src}，dst={dst}）",
+        hk="{path}（src={src}，dst={dst}）",
+    )
+
+    # ---- filesystem safety --------------------------------------------
+    _register(
+        "无效的相对路径：路径为空。",
+        en="Invalid relative path: the path is empty.",
+        tw="無效的相對路徑：路徑為空。",
+        hk="無效的相對路徑：路徑為空。",
+    )
+    _register(
+        "无效的相对路径：{path}",
+        en="Invalid relative path: {path}",
+        tw="無效的相對路徑：{path}",
+        hk="無效的相對路徑：{path}",
+    )
+    _register(
+        "Windows 不支持的相对路径：{path}",
+        en="Relative path not supported on Windows: {path}",
+        tw="Windows 不支援的相對路徑：{path}",
+        hk="Windows 不支援的相對路徑：{path}",
+    )
+    _register(
+        "根目录不存在：{path}",
+        en="Root directory does not exist: {path}",
+        tw="根目錄不存在：{path}",
+        hk="根目錄不存在：{path}",
+    )
+    _register(
+        "根目录不能是符号链接、联接或重解析点：{path}",
+        en="Root directory cannot be a symbolic link, junction, or reparse point: {path}",
+        tw="根目錄不能是符號連結、目錄聯結或重新解析點：{path}",
+        hk="根目錄不能是符號連結、目錄聯結或重新解析點：{path}",
+    )
+    _register(
+        "根目录不是目录：{path}",
+        en="Root path is not a directory: {path}",
+        tw="根目錄不是目錄：{path}",
+        hk="根目錄不是目錄：{path}",
+    )
+    _register(
+        "源目录和目标目录不能相同、互为父子目录或重叠挂载。",
+        en="Source and destination must not be the same directory, nested inside each other, or overlapping mounts.",
+        tw="來源目錄和目標目錄不能相同、互為父子目錄或重疊掛載。",
+        hk="來源目錄和目標目錄不能相同、互為父子目錄或重疊掛載。",
+    )
+    _register(
+        "保留路径不是真实目录：{path}",
+        en="Reserved path is not a real directory: {path}",
+        tw="保留路徑不是真實目錄：{path}",
+        hk="保留路徑不是真實目錄：{path}",
+    )
+    _register(
+        "缺少状态目录：{path}",
+        en="Missing state directory: {path}",
+        tw="缺少狀態目錄：{path}",
+        hk="缺少狀態目錄：{path}",
+    )
+    _register(
+        "状态子路径不是真实目录：{path}",
+        en="State subpath is not a real directory: {path}",
+        tw="狀態子路徑不是真實目錄：{path}",
+        hk="狀態子路徑不是真實目錄：{path}",
+    )
+    _register(
+        "目录正被其他 qfs 进程使用：{root}",
+        en="Directory is in use by another qfs process: {root}",
+        tw="目錄正被其他 qfs 處理程序使用：{root}",
+        hk="目錄正被其他 qfs 處理程序使用：{root}",
+    )
+    _register(
+        "路径键冲突：{first} 与 {second} 在当前文件系统上指向同一路径。",
+        en="Path key collision: {first} and {second} refer to the same path on this filesystem.",
+        tw="路徑鍵衝突：{first} 與 {second} 在目前檔案系統上指向同一路徑。",
+        hk="路徑鍵衝突：{first} 與 {second} 在目前檔案系統上指向同一路徑。",
+    )
+    _register(
+        "包含项需要目录但已记录为非目录：{path}",
+        en="A contained item requires a directory, but the path is recorded as non-directory: {path}",
+        tw="包含項目需要目錄但已記錄為非目錄：{path}",
+        hk="包含項目需要目錄但已記錄為非目錄：{path}",
+    )
+    _register(
+        "{path}: 无法读取父目录：{exc}",
+        en="{path}: cannot read parent directory: {exc}",
+        tw="{path}: 無法讀取父目錄：{exc}",
+        hk="{path}: 無法讀取父目錄：{exc}",
+    )
+    _register(
+        "{path}: 父路径不是真实目录",
+        en="{path}: parent path is not a real directory",
+        tw="{path}: 父路徑不是真實目錄",
+        hk="{path}: 父路徑不是真實目錄",
+    )
+    _register(
+        "{path}: 无法读取元数据：{exc}",
+        en="{path}: cannot read metadata: {exc}",
+        tw="{path}: 無法讀取中繼資料：{exc}",
+        hk="{path}: 無法讀取中繼資料：{exc}",
+    )
+    _register(
+        "跳过符号链接/联接/特殊项（不跟随）：{path}",
+        en="Skipping symbolic link, junction, or special item (not followed): {path}",
+        tw="略過符號連結/目錄聯結/特殊項目（不跟隨）：{path}",
+        hk="略過符號連結/目錄聯結/特殊項目（不跟隨）：{path}",
+    )
+    _register(
+        "{label}: 无法枚举目录：{exc}",
+        en="{label}: cannot enumerate directory: {exc}",
+        tw="{label}: 無法列舉目錄：{exc}",
+        hk="{label}: 無法列舉目錄：{exc}",
+    )
+    _register(
+        "目标父路径不是真实目录：{path}",
+        en="Destination parent path is not a real directory: {path}",
+        tw="目標父路徑不是真實目錄：{path}",
+        hk="目標父路徑不是真實目錄：{path}",
+    )
+
+    # ---- hash tables ---------------------------------------------------
+    _register(
+        "保留路径不得写入哈希表：{path}",
+        en="Reserved paths cannot be written to the hash table: {path}",
+        tw="保留路徑不得寫入雜湊表：{path}",
+        hk="保留路徑不得寫入雜湊表：{path}",
+    )
+    _register(
+        "路径键与相对路径不一致：{path}",
+        en="Path key does not match relative path: {path}",
+        tw="路徑鍵與相對路徑不一致：{path}",
+        hk="路徑鍵與相對路徑不一致：{path}",
+    )
+    _register(
+        "文件条目不完整：{path}",
+        en="Incomplete file entry: {path}",
+        tw="檔案項目不完整：{path}",
+        hk="檔案項目不完整：{path}",
+    )
+    _register(
+        "文件摘要无效：{path}",
+        en="Invalid file digest: {path}",
+        tw="檔案摘要無效：{path}",
+        hk="檔案摘要無效：{path}",
+    )
+    _register(
+        "非普通文件不应带有摘要：{path}",
+        en="Non-file entries must not carry a digest: {path}",
+        tw="非檔案項目不應帶有摘要：{path}",
+        hk="非檔案項目不應帶有摘要：{path}",
+    )
+    _register(
+        "未知条目类型：{kind}",
+        en="Unknown entry type: {kind}",
+        tw="未知項目類型：{kind}",
+        hk="未知項目類型：{kind}",
+    )
+    _register(
+        "写入哈希表失败：{exc}",
+        en="Failed to write hash table: {exc}",
+        tw="寫入雜湊表失敗：{exc}",
+        hk="寫入雜湊表失敗：{exc}",
+    )
+    _register(
+        "缺少 {role} 角色哈希表：{path}",
+        en="Missing hash table with {role} role: {path}",
+        tw="缺少 {role} 角色雜湊表：{path}",
+        hk="缺少 {role} 角色雜湊表：{path}",
+    )
+    _register(
+        "；{hint}",
+        en="; {hint}",
+        tw="；{hint}",
+        hk="；{hint}",
+    )
+    _register(
+        "哈希表不能是符号链接：{path}",
+        en="Hash table cannot be a symbolic link: {path}",
+        tw="雜湊表不能是符號連結：{path}",
+        hk="雜湊表不能是符號連結：{path}",
+    )
+    _register(
+        "rules_json 格式无效。",
+        en="Invalid rules_json format.",
+        tw="rules_json 格式無效。",
+        hk="rules_json 格式無效。",
+    )
+    _register(
+        "rules_json 不是规范格式。",
+        en="rules_json is not in canonical form.",
+        tw="rules_json 不是標準格式。",
+        hk="rules_json 不是標準格式。",
+    )
+    _register(
+        "排除规则校验和不匹配。",
+        en="Exclusion rule checksums do not match.",
+        tw="排除規則驗證和不相符。",
+        hk="排除規則驗證和不相符。",
+    )
+    _register(
+        "路径键不匹配：{path}",
+        en="Path key mismatch: {path}",
+        tw="路徑鍵不相符：{path}",
+        hk="路徑鍵不相符：{path}",
+    )
+    _register(
+        "未知条目类型：{kind}",
+        en="Unknown entry type: {kind}",
+        tw="未知項目類型：{kind}",
+        hk="未知項目類型：{kind}",
+    )
+    _register(
+        "文件条目损坏：{path}",
+        en="Corrupt file entry: {path}",
+        tw="檔案項目損壞：{path}",
+        hk="檔案項目損壞：{path}",
+    )
+    _register(
+        "非文件条目带有摘要：{path}",
+        en="Non-file entry carries a digest: {path}",
+        tw="非檔案項目帶有摘要：{path}",
+        hk="非檔案項目帶有摘要：{path}",
+    )
+    _register(
+        "读取哈希表失败：{path}：{exc}",
+        en="Failed to read hash table: {path}: {exc}",
+        tw="讀取雜湊表失敗：{path}：{exc}",
+        hk="讀取雜湊表失敗：{path}：{exc}",
+    )
+    _register(
+        "条目相对路径不是字符串。",
+        en="Entry relative path is not a string.",
+        tw="項目相對路徑不是字串。",
+        hk="項目相對路徑不是字串。",
+    )
+    _register(
+        "哈希表包含保留路径：{path}",
+        en="Hash table contains a reserved path: {path}",
+        tw="雜湊表包含保留路徑：{path}",
+        hk="雜湊表包含保留路徑：{path}",
+    )
+    _register(
+        "哈希表缺少元数据：{missing}",
+        en="Hash table is missing metadata: {missing}",
+        tw="雜湊表缺少中繼資料：{missing}",
+        hk="雜湊表缺少中繼資料：{missing}",
+    )
+    _register(
+        "不支持的哈希表版本：{version}（当前为 {current}），请重新建表。",
+        en="Unsupported hash table version: {version} (current is {current}); please rebuild the table.",
+        tw="不支援的雜湊表版本：{version}（目前為 {current}），請重新建立雜湊表。",
+        hk="不支援的雜湊表版本：{version}（目前為 {current}），請重新建立雜湊表。",
+    )
+    _register(
+        "哈希表角色不符：文件记录为 {recorded}，本次需要 {required}。",
+        en="Hash table role mismatch: file records {recorded}, but {required} is required.",
+        tw="雜湊表角色不符：檔案記錄為 {recorded}，本次需要 {required}。",
+        hk="雜湊表角色不符：檔案記錄為 {recorded}，本次需要 {required}。",
+    )
+    _register(
+        "created_ns 无效。",
+        en="Invalid created_ns.",
+        tw="created_ns 無效。",
+        hk="created_ns 無效。",
+    )
+    _register(
+        "更新哈希表失败：{exc}",
+        en="Failed to update hash table: {exc}",
+        tw="更新雜湊表失敗：{exc}",
+        hk="更新雜湊表失敗：{exc}",
+    )
+
+    # ---- hashing -------------------------------------------------------
+    _register(
+        "文件在读取期间持续变化",
+        en="File kept changing while being read",
+        tw="檔案在讀取期間持續變動",
+        hk="檔案在讀取期間持續變動",
+    )
+    _register(
+        "无法读取文件元数据：{exc}",
+        en="Cannot read file metadata: {exc}",
+        tw="無法讀取檔案中繼資料：{exc}",
+        hk="無法讀取檔案中繼資料：{exc}",
+    )
+    _register(
+        "路径不再是普通文件",
+        en="Path is no longer a regular file",
+        tw="路徑不再是一般檔案",
+        hk="路徑不再是一般檔案",
+    )
+    _register(
+        "读取失败：{exc}",
+        en="Read failed: {exc}",
+        tw="讀取失敗：{exc}",
+        hk="讀取失敗：{exc}",
+    )
+    _register(
+        "哈希计算失败：{exc}",
+        en="Hashing failed: {exc}",
+        tw="雜湊計算失敗：{exc}",
+        hk="雜湊計算失敗：{exc}",
+    )
+    _register(
+        "文件在计算期间发生变化",
+        en="File changed while hashing",
+        tw="檔案在計算期間發生變化",
+        hk="檔案在計算期間發生變化",
+    )
+    _register(
+        "扫描未能生成完整哈希表。",
+        en="The scan did not produce a complete hash table.",
+        tw="掃描未能產生完整雜湊表。",
+        hk="掃描未能產生完整雜湊表。",
+    )
+    _register(
+        "{path}: 哈希结果类型异常",
+        en="{path}: unexpected hash result type",
+        tw="{path}: 雜湊結果類型異常",
+        hk="{path}: 雜湊結果類型異常",
+    )
+    _register(
+        "哈希计算未能生成完整哈希表。",
+        en="Hashing did not produce a complete hash table.",
+        tw="雜湊計算未能產生完整雜湊表。",
+        hk="雜湊計算未能產生完整雜湊表。",
+    )
+
+    # ---- transfer ------------------------------------------------------
+    _register("已取消。", en="Cancelled.", tw="已取消。", hk="已取消。")
+    _register(
+        "传输已取消。",
+        en="Transfer cancelled.",
+        tw="傳輸已取消。",
+        hk="傳輸已取消。",
+    )
+    _register(
+        "传输条目缺少摘要或大小：{path}",
+        en="Transfer entry is missing a digest or size: {path}",
+        tw="傳輸項目缺少摘要或大小：{path}",
+        hk="傳輸項目缺少摘要或大小：{path}",
+    )
+    _register(
+        "写入未取得进展",
+        en="Write made no progress",
+        tw="寫入未取得進展",
+        hk="寫入未取得進展",
+    )
+    _register(
+        "续传状态路径不是普通文件：{path}",
+        en="Resume state path is not a regular file: {path}",
+        tw="續傳狀態路徑不是一般檔案：{path}",
+        hk="續傳狀態路徑不是一般檔案：{path}",
+    )
+    _register(
+        "无效的传输条目：{path}",
+        en="Invalid transfer entry: {path}",
+        tw="無效的傳輸項目：{path}",
+        hk="無效的傳輸項目：{path}",
+    )
+    _register(
+        "目标父目录不存在：{path}",
+        en="Destination parent directory does not exist: {path}",
+        tw="目標父目錄不存在：{path}",
+        hk="目標父目錄不存在：{path}",
+    )
+    _register(
+        "目标父路径不是真实目录：{path}",
+        en="Destination parent path is not a real directory: {path}",
+        tw="目標父路徑不是真實目錄：{path}",
+        hk="目標父路徑不是真實目錄：{path}",
+    )
+    _register(
+        "源文件已不存在：{path}",
+        en="Source file no longer exists: {path}",
+        tw="來源檔案已不存在：{path}",
+        hk="來源檔案已不存在：{path}",
+    )
+    _register(
+        "源路径不再是普通文件：{path}",
+        en="Source path is no longer a regular file: {path}",
+        tw="來源路徑不再是一般檔案：{path}",
+        hk="來源路徑不再是一般檔案：{path}",
+    )
+    _register(
+        "源文件大小已变化：{path}",
+        en="Source file size changed: {path}",
+        tw="來源檔案大小已變更：{path}",
+        hk="來源檔案大小已變更：{path}",
+    )
+    _register(
+        "续传前缀校验失败：{path}",
+        en="Resume prefix verification failed: {path}",
+        tw="續傳前段驗證失敗：{path}",
+        hk="續傳前段驗證失敗：{path}",
+    )
+    _register(
+        "无法打开源文件：{exc}",
+        en="Cannot open source file: {exc}",
+        tw="無法開啟來源檔案：{exc}",
+        hk="無法開啟來源檔案：{exc}",
+    )
+    _register(
+        "源文件在读取时缩短：{path}",
+        en="Source file shrank while being read: {path}",
+        tw="來源檔案在讀取時縮短：{path}",
+        hk="來源檔案在讀取時縮短：{path}",
+    )
+    _register(
+        "复制后的 BLAKE3 与计划不一致（源内容变化或读写异常）：{path}",
+        en="Comparisons after copying do not match the plan: BLAKE3 differs (source changed or an I/O error occurred): {path}",
+        tw="複製後的 BLAKE3 與計畫不一致（來源內容變動或讀寫異常）：{path}",
+        hk="複製後的 BLAKE3 與計劃不一致（來源內容變動或讀寫異常）：{path}",
+    )
+    _register(
+        "无法替换目标文件：{exc}",
+        en="Cannot replace destination file: {exc}",
+        tw="無法取代目標檔案：{exc}",
+        hk="無法取代目標檔案：{exc}",
+    )
+    _register(
+        "{path}: 重试 {retries} 次后仍失败：{error}",
+        en="{path}: still failed after {retries} retries: {error}",
+        tw="{path}: 重試 {retries} 次後仍失敗：{error}",
+        hk="{path}: 重試 {retries} 次後仍失敗：{error}",
+    )
+
+    # ---- sync orchestration -------------------------------------------
+    _register(
+        "……另有 {count} 项",
+        en="... and {count} more",
+        tw="……另有 {count} 項",
+        hk="……另有 {count} 項",
+    )
+    _register(
+        "同步计划：",
+        en="Sync plan:",
+        tw="同步計畫：",
+        hk="同步計劃：",
+    )
+    _register(
+        "  传输文件：{count} 个（新增 {new}，覆盖 {replace}），共 {size}",
+        en="  Transfer files: {count} ({new} new, {replace} overwrite), {size} total",
+        tw="  傳輸檔案：{count} 個（新增 {new}，覆寫 {replace}），共 {size}",
+        hk="  傳輸檔案：{count} 個（新增 {new}，覆寫 {replace}），共 {size}",
+    )
+    _register(
+        "  创建目录：{count} 个",
+        en="  Create directories: {count}",
+        tw="  建立目錄：{count} 個",
+        hk="  建立目錄：{count} 個",
+    )
+    _register(
+        "  内容相同：{count} 个文件",
+        en="  Identical content: {count} files",
+        tw="  內容相同：{count} 個檔案",
+        hk="  內容相同：{count} 個檔案",
+    )
+    _register(
+        "  跳过特殊项：{count} 个",
+        en="  Skipped special items: {count}",
+        tw="  略過特殊項目：{count} 個",
+        hk="  略過特殊項目：{count} 個",
+    )
+    _register(
+        "  隔离障碍：{count} 个（已由 --delete --force 授权）",
+        en="  Quarantine obstacles: {count} (authorized by --delete --force)",
+        tw="  隔離障礙：{count} 個（已由 --delete --force 授權）",
+        hk="  隔離障礙：{count} 個（已由 --delete --force 授權）",
+    )
+    _register(
+        "  类型冲突：{count} 个",
+        en="  Type conflicts: {count}",
+        tw="  類型衝突：{count} 個",
+        hk="  類型衝突：{count} 個",
+    )
+    _register(
+        "  删除多余项：{files} 个文件、{dirs} 个目录",
+        en="  Delete extras: {files} files, {dirs} directories",
+        tw="  刪除多餘項目：{files} 個檔案、{dirs} 個目錄",
+        hk="  刪除多餘項目：{files} 個檔案、{dirs} 個目錄",
+    )
+    _register(
+        "删除 {path}",
+        en="Delete {path}",
+        tw="刪除 {path}",
+        hk="刪除 {path}",
+    )
+    _register(
+        "  目标端多余项：保留（未启用 --delete）",
+        en="  Destination extras: keep (--delete not enabled)",
+        tw="  目標端多餘項目：保留（未啟用 --delete）",
+        hk="  目標端多餘項目：保留（未啟用 --delete）",
+    )
+    _register(
+        "传输 {path}",
+        en="Transfer {path}",
+        tw="傳輸 {path}",
+        hk="傳輸 {path}",
+    )
+    _register(
+        "即将执行删除或清除障碍，操作不可撤销：",
+        en="About to delete items or remove obstacles. This cannot be undone:",
+        tw="即將執行刪除或清除障礙，操作無法復原：",
+        hk="即將執行刪除或清除障礙，操作無法復原：",
+    )
+    _register(
+        "  - 隔离 {count} 个路径类型障碍",
+        en="  - Quarantine {count} path type obstacles",
+        tw="  - 隔離 {count} 個路徑類型障礙",
+        hk="  - 隔離 {count} 個路徑類型障礙",
+    )
+    _register(
+        "  - 删除 {count} 个多余文件，{size}",
+        en="  - Delete {count} extra files, {size}",
+        tw="  - 刪除 {count} 個多餘檔案，{size}",
+        hk="  - 刪除 {count} 個多餘檔案，{size}",
+    )
+    _register(
+        "  - 尝试移除 {count} 个空目录",
+        en="  - Attempt to remove {count} empty directories",
+        tw="  - 嘗試移除 {count} 個空目錄",
+        hk="  - 嘗試移除 {count} 個空目錄",
+    )
+    _register(
+        "输入 y 确认，其他输入取消：",
+        en="Type y to confirm; any other input cancels:",
+        tw="輸入 y 確認，其他輸入取消：",
+        hk="輸入 y 確認，其他輸入取消：",
+    )
+    _register(
+        "发现 {count} 个路径类型冲突；未写入任何目标文件。",
+        en="Found {count} path type conflicts; no destination files were written.",
+        tw="發現 {count} 個路徑類型衝突；未寫入任何目標檔案。",
+        hk="發現 {count} 個路徑類型衝突；未寫入任何目標檔案。",
+    )
+    _register(
+        "加 --delete --force 并确认后可隔离可移除的障碍。",
+        en="Add --delete --force and confirm to quarantine removable obstacles.",
+        tw="加上 --delete --force 並確認後，即可隔離可移除的障礙。",
+        hk="加上 --delete --force 並確認後，即可隔離可移除的障礙。",
+    )
+    _register(
+        "冲突障碍是特殊项，不能自动移除：{path}",
+        en="Conflict obstacle is a special item and cannot be removed automatically: {path}",
+        tw="衝突障礙是特殊項目，無法自動移除：{path}",
+        hk="衝突障礙是特殊項目，無法自動移除：{path}",
+    )
+    _register(
+        "冲突目标已不存在，请重新规划：{path}",
+        en="Conflict target no longer exists; please plan again: {path}",
+        tw="衝突目標已不存在，請重新規劃：{path}",
+        hk="衝突目標已不存在，請重新規劃：{path}",
+    )
+    _register(
+        "无法读取冲突障碍：{path}：{exc}",
+        en="Cannot read conflict obstacle: {path}: {exc}",
+        tw="無法讀取衝突障礙：{path}：{exc}",
+        hk="無法讀取衝突障礙：{path}：{exc}",
+    )
+    _register(
+        "冲突障碍是链接或重解析点，不能移除：{path}",
+        en="Conflict obstacle is a link or reparse point and cannot be removed: {path}",
+        tw="衝突障礙是連結或重新解析點，無法移除：{path}",
+        hk="衝突障礙是連結或重新解析點，無法移除：{path}",
+    )
+    _register(
+        "冲突障碍已变化，请重新运行：{path}",
+        en="Conflict obstacle has changed; please rerun: {path}",
+        tw="衝突障礙已變更，請重新執行：{path}",
+        hk="衝突障礙已變更，請重新執行：{path}",
+    )
+    _register(
+        "冲突目录包含被排除、特殊、不可读或未列入删除计划的内容，不能安全隔离：{path}",
+        en="The conflicting directory contains excluded, special, unreadable, or undeleted content and cannot be quarantined safely: {path}",
+        tw="衝突目錄包含被排除、特殊、無法讀取或未列入刪除計畫的內容，無法安全隔離：{path}",
+        hk="衝突目錄包含被排除、特殊、無法讀取或未列入刪除計劃的內容，無法安全隔離：{path}",
+    )
+    _register(
+        "未知冲突类型：{kind}",
+        en="Unknown conflict type: {kind}",
+        tw="未知衝突類型：{kind}",
+        hk="未知衝突類型：{kind}",
+    )
+    _register(
+        "冲突目标已不存在：{path}",
+        en="Conflict target no longer exists: {path}",
+        tw="衝突目標已不存在：{path}",
+        hk="衝突目標已不存在：{path}",
+    )
+    _register(
+        "障碍是链接或重解析点：{path}",
+        en="Obstacle is a link or reparse point: {path}",
+        tw="障礙是連結或重新解析點：{path}",
+        hk="障礙是連結或重新解析點：{path}",
+    )
+    _register(
+        "障碍类型已变化：{path}",
+        en="Obstacle type has changed: {path}",
+        tw="障礙類型已變更：{path}",
+        hk="障礙類型已變更：{path}",
+    )
+    _register(
+        "隔离冲突障碍失败：{exc}",
+        en="Failed to quarantine conflict obstacles: {exc}",
+        tw="隔離衝突障礙失敗：{exc}",
+        hk="隔離衝突障礙失敗：{exc}",
+    )
+    _register(
+        "；以下路径未能恢复，保留在隔离区 {run_dir}：{paths}",
+        en="; the following paths could not be restored and remain in the quarantine area {run_dir}: {paths}",
+        tw="；以下路徑未能還原，保留在隔離區 {run_dir}：{paths}",
+        hk="；以下路徑未能還原，保留在隔離區 {run_dir}：{paths}",
+    )
+    _register(
+        "无法创建目标目录 {path}：{exc}",
+        en="Cannot create destination directory {path}: {exc}",
+        tw="無法建立目標目錄 {path}：{exc}",
+        hk="無法建立目標目錄 {path}：{exc}",
+    )
+    _register(
+        "无法读取目标目录 {path}：{exc}",
+        en="Cannot read destination directory {path}: {exc}",
+        tw="無法讀取目標目錄 {path}：{exc}",
+        hk="無法讀取目標目錄 {path}：{exc}",
+    )
+    _register(
+        "目标目录路径不是真实目录：{path}",
+        en="Destination directory path is not a real directory: {path}",
+        tw="目標目錄路徑不是真實目錄：{path}",
+        hk="目標目錄路徑不是真實目錄：{path}",
+    )
+    _register(
+        "{path}: 无法读取待删文件：{exc}",
+        en="{path}: cannot read file to delete: {exc}",
+        tw="{path}: 無法讀取待刪檔案：{exc}",
+        hk="{path}: 無法讀取待刪檔案：{exc}",
+    )
+    _register(
+        "{path}: 已变为其他类型，未删除",
+        en="{path}: type changed; not deleted",
+        tw="{path}: 已變為其他類型，未刪除",
+        hk="{path}: 已變為其他類型，未刪除",
+    )
+    _register(
+        "{path}: 规划后已变化，未删除",
+        en="{path}: changed after planning; not deleted",
+        tw="{path}: 規劃後已變更，未刪除",
+        hk="{path}: 規劃後已變更，未刪除",
+    )
+    _register(
+        "{path}: 删除失败：{exc}",
+        en="{path}: delete failed: {exc}",
+        tw="{path}: 刪除失敗：{exc}",
+        hk="{path}: 刪除失敗：{exc}",
+    )
+    _register(
+        "{path}: 无法读取待删目录：{exc}",
+        en="{path}: cannot read directory to delete: {exc}",
+        tw="{path}: 無法讀取待刪目錄：{exc}",
+        hk="{path}: 無法讀取待刪目錄：{exc}",
+    )
+    _register(
+        "保留目录（非空，可能含被排除项、特殊项或新内容）：{path}",
+        en="Keeping directory (not empty; may contain excluded, special, or new items): {path}",
+        tw="保留目錄（非空，可能含有被排除項目、特殊項目或新內容）：{path}",
+        hk="保留目錄（非空，可能含有被排除項目、特殊項目或新內容）：{path}",
+    )
+    _register(
+        "{path}: 删除目录失败：{exc}",
+        en="{path}: delete directory failed: {exc}",
+        tw="{path}: 刪除目錄失敗：{exc}",
+        hk="{path}: 刪除目錄失敗：{exc}",
+    )
+    _register(
+        "隔离区内出现链接或重解析点，停止清除：{path}",
+        en="Link or reparse point found inside quarantine area; stopping cleanup: {path}",
+        tw="隔離區內出現連結或重新解析點，停止清除：{path}",
+        hk="隔離區內出現連結或重新解析點，停止清除：{path}",
+    )
+    _register(
+        "--force 只能与 --delete 一起使用。",
+        en="--force can only be used with --delete.",
+        tw="--force 只能與 --delete 一起使用。",
+        hk="--force 只能與 --delete 一起使用。",
+    )
+    _register(
+        "--retries 不能为负数。",
+        en="--retries cannot be negative.",
+        tw="--retries 不能為負數。",
+        hk="--retries 不能為負數。",
+    )
+    _register(
+        "[1/4] 扫描并计算源端哈希表……",
+        en="[1/4] Scanning source and building its hash table...",
+        tw="[1/4] 掃描並計算來源端雜湊表……",
+        hk="[1/4] 掃描並計算來源端雜湊表……",
+    )
+    _register(
+        "哈希表·{role}",
+        en="Hash table · {role}",
+        tw="雜湊表·{role}",
+        hk="雜湊表·{role}",
+    )
+    _register(
+        "  源端：{entries} 个条目，复用 {hits}，重算 {hashed}，读取 {size}",
+        en="  Source: {entries} entries, {hits} reused, {hashed} rehashed, {size} read",
+        tw="  來源端：{entries} 個項目，重用 {hits}，重算 {hashed}，讀取 {size}",
+        hk="  來源端：{entries} 個項目，重用 {hits}，重算 {hashed}，讀取 {size}",
+    )
+    _register(
+        "  警告：{message}",
+        en="  Warning: {message}",
+        tw="  警告：{message}",
+        hk="  警告：{message}",
+    )
+    _register(
+        "  警告：另有 {count} 条特殊项跳过记录",
+        en="  Warning: {count} additional skipped special items not shown",
+        tw="  警告：另有 {count} 條特殊項目略過記錄",
+        hk="  警告：另有 {count} 條特殊項目略過記錄",
+    )
+    _register(
+        "[2/4] 扫描并计算目标端哈希表……",
+        en="[2/4] Scanning destination and building its hash table...",
+        tw="[2/4] 掃描並計算目標端雜湊表……",
+        hk="[2/4] 掃描並計算目標端雜湊表……",
+    )
+    _register(
+        "  目标端：{entries} 个条目，复用 {hits}，重算 {hashed}，读取 {size}",
+        en="  Destination: {entries} entries, {hits} reused, {hashed} rehashed, {size} read",
+        tw="  目標端：{entries} 個項目，重用 {hits}，重算 {hashed}，讀取 {size}",
+        hk="  目標端：{entries} 個項目，重用 {hits}，重算 {hashed}，讀取 {size}",
+    )
+    _register(
+        "[3/4] 对比哈希表……",
+        en="[3/4] Comparing hash tables...",
+        tw="[3/4] 比對雜湊表……",
+        hk="[3/4] 比對雜湊表……",
+    )
+    _register(
+        "冲突源条目已缺失：{path}",
+        en="Conflict source entry is missing: {path}",
+        tw="衝突來源項目已遺失：{path}",
+        hk="衝突來源項目已遺失：{path}",
+    )
+    _register(
+        "干跑结束：未写入目标文件，未执行删除或隔离。",
+        en="Dry run complete: no destination files were written, and no deletions or quarantines were performed.",
+        tw="預演結束：未寫入目標檔案，未執行刪除或隔離。",
+        hk="預演結束：未寫入目標檔案，未執行刪除或隔離。",
+    )
+    _register(
+        "此操作需要删除确认；非交互环境请显式加 --yes。",
+        en="This operation requires delete confirmation; add --yes explicitly in non-interactive environments.",
+        tw="此操作需要刪除確認；非互動環境請明確加上 --yes。",
+        hk="此操作需要刪除確認；非互動環境請明確加上 --yes。",
+    )
+    _register(
+        "已取消删除；未修改目标。",
+        en="Deletion cancelled; destination was not modified.",
+        tw="已取消刪除；未修改目標。",
+        hk="已取消刪除；未修改目標。",
+    )
+    _register(
+        "目标可用空间不足：至少还需 {size}。",
+        en="Not enough free space on the destination: at least {size} more is required.",
+        tw="目標可用空間不足：至少還需 {size}。",
+        hk="目標可用空間不足：至少還需 {size}。",
+    )
+    _register(
+        "  已隔离 {count} 个障碍到：{run_dir}",
+        en="  Quarantined {count} obstacles to: {run_dir}",
+        tw="  已隔離 {count} 個障礙到：{run_dir}",
+        hk="  已隔離 {count} 個障礙到：{run_dir}",
+    )
+    _register(
+        "{message}\n已隔离的障碍保留在：{run_dir}",
+        en="{message}\nQuarantined obstacles remain at: {run_dir}",
+        tw="{message}\n已隔離的障礙保留在：{run_dir}",
+        hk="{message}\n已隔離的障礙保留在：{run_dir}",
+    )
+    _register(
+        "[4/4] 并行传输文件……",
+        en="[4/4] Transferring files in parallel...",
+        tw="[4/4] 並行傳輸檔案……",
+        hk="[4/4] 並行傳輸檔案……",
+    )
+    _register(
+        "  传输 {count} 个文件，共 {size}",
+        en="  Transferring {count} files, {size} total",
+        tw="  傳輸 {count} 個檔案，共 {size}",
+        hk="  傳輸 {count} 個檔案，共 {size}",
+    )
+    _register(
+        "{path}: 传输结果异常",
+        en="{path}: unexpected transfer result",
+        tw="{path}: 傳輸結果異常",
+        hk="{path}: 傳輸結果異常",
+    )
+    _register(
+        "已取消；已完成文件保留，续传进度已保存，未执行镜像删除。",
+        en="Cancelled; completed files were kept, resume progress was saved, and mirror deletion was not performed.",
+        tw="已取消；已完成檔案保留，續傳進度已儲存，未執行鏡像刪除。",
+        hk="已取消；已完成檔案保留，續傳進度已儲存，未執行鏡像刪除。",
+    )
+    _register(
+        " 目标哈希表更新失败：{error}",
+        en=" Failed to update destination hash table: {error}",
+        tw=" 目標雜湊表更新失敗：{error}",
+        hk=" 目標雜湊表更新失敗：{error}",
+    )
+    _register(
+        " 隔离区保留在：{run_dir}",
+        en=" Quarantine area kept at: {run_dir}",
+        tw=" 隔離區保留在：{run_dir}",
+        hk=" 隔離區保留在：{run_dir}",
+    )
+    _register(
+        "警告：{message}",
+        en="Warning: {message}",
+        tw="警告：{message}",
+        hk="警告：{message}",
+    )
+    _register(
+        "  已完成传输 {done}/{total} 个文件",
+        en="  Transferred {done}/{total} files",
+        tw="  已完成傳輸 {done}/{total} 個檔案",
+        hk="  已完成傳輸 {done}/{total} 個檔案",
+    )
+    _register(
+        "  已完成传输 {done}/{total} 个文件，失败 {count} 个",
+        en="  Transferred {done}/{total} files, {count} failed",
+        tw="  已完成傳輸 {done}/{total} 個檔案，失敗 {count} 個",
+        hk="  已完成傳輸 {done}/{total} 個檔案，失敗 {count} 個",
+    )
+    _register(
+        "警告：更新目标哈希表失败：{error}",
+        en="Warning: failed to update destination hash table: {error}",
+        tw="警告：更新目標雜湊表失敗：{error}",
+        hk="警告：更新目標雜湊表失敗：{error}",
+    )
+    _register(
+        "因存在失败，本次跳过镜像删除。",
+        en="Because of failures, mirror deletion was skipped for this run.",
+        tw="因有失敗，本次略過鏡像刪除。",
+        hk="因有失敗，本次略過鏡像刪除。",
+    )
+    _register(
+        "隔离区保留在：{run_dir}",
+        en="Quarantine area kept at: {run_dir}",
+        tw="隔離區保留在：{run_dir}",
+        hk="隔離區保留在：{run_dir}",
+    )
+    _register(
+        "同步未完全成功；可修正问题后重新运行，续传进度已保留。",
+        en="Sync did not complete successfully; fix the problem and rerun. Resume progress has been kept.",
+        tw="同步未完全成功；修正問題後可重新執行，續傳進度已保留。",
+        hk="同步未完全成功；修正問題後可重新執行，續傳進度已保留。",
+    )
+    _register(
+        "说明：{message}",
+        en="Note: {message}",
+        tw="說明：{message}",
+        hk="說明：{message}",
+    )
+    _register(
+        "哈希表更新：{error}",
+        en="Hash table update: {error}",
+        tw="雜湊表更新：{error}",
+        hk="雜湊表更新：{error}",
+    )
+    _register(
+        "清除隔离区失败：{exc}",
+        en="Failed to clean quarantine area: {exc}",
+        tw="清除隔離區失敗：{exc}",
+        hk="清除隔離區失敗：{exc}",
+    )
+    _register(
+        "警告：清除隔离区失败：{exc}",
+        en="Warning: failed to clean quarantine area: {exc}",
+        tw="警告：清除隔離區失敗：{exc}",
+        hk="警告：清除隔離區失敗：{exc}",
+    )
+    _register(
+        "同步结束：传输 {transferred} 个，删除 {deleted} 个，存在 {count} 个问题。",
+        en="Sync finished: {transferred} transferred, {deleted} deleted, {count} problem(s).",
+        tw="同步結束：傳輸 {transferred} 個，刪除 {deleted} 個，存在 {count} 個問題。",
+        hk="同步結束：傳輸 {transferred} 個，刪除 {deleted} 個，存在 {count} 個問題。",
+    )
+    _register(
+        "同步完成：传输 {transferred} 个文件，删除 {deleted} 个项目，无变化 {noop} 个文件。",
+        en="Sync complete: {transferred} files transferred, {deleted} items deleted, {noop} files unchanged.",
+        tw="同步完成：傳輸 {transferred} 個檔案，刪除 {deleted} 個項目，無變化 {noop} 個檔案。",
+        hk="同步完成：傳輸 {transferred} 個檔案，刪除 {deleted} 個項目，無變化 {noop} 個檔案。",
+    )
+
+    # ---- control / UI --------------------------------------------------
+    _register("自动", en="Auto", tw="自動", hk="自動")
+    _register("全速", en="Full", tw="全速", hk="全速")
+    _register("中速", en="Medium", tw="中速", hk="中速")
+    _register("低速", en="Low", tw="低速", hk="低速")
+    _register("运行中", en="Running", tw="執行中", hk="執行中")
+    _register(
+        "等待当前文件完成",
+        en="Waiting for current file to finish",
+        tw="等待目前檔案完成",
+        hk="等待目前檔案完成",
+    )
+    _register(
+        "已暂停（块边界）",
+        en="Paused (block boundary)",
+        tw="已暫停（區塊邊界）",
+        hk="已暫停（區塊邊界）",
+    )
+    _register(
+        "{label}（待校准后生效）",
+        en="{label} (applies after calibration)",
+        tw="{label}（待校準後生效）",
+        hk="{label}（待校準後生效）",
+    )
+    _register(
+        "{label}（校准中）",
+        en="{label} (calibrating)",
+        tw="{label}（校準中）",
+        hk="{label}（校準中）",
+    )
+    _register(
+        "正在取消，等待当前块结束",
+        en="Cancelling; waiting for the current block to finish",
+        tw="正在取消，等待目前區塊結束",
+        hk="正在取消，等待目前區塊結束",
+    )
+    _register("不限速", en="No rate limit", tw="不限速", hk="不限速")
+    _register(
+        "限速 {rate}",
+        en="Limit {rate}",
+        tw="限速 {rate}",
+        hk="限速 {rate}",
+    )
+    _register("模式：", en="Mode: ", tw="模式：", hk="模式：")
+    _register("  状态：", en="  State: ", tw="  狀態：", hk="  狀態：")
+    _register(
+        "  并发：{current}/{maximum}  {limit}",
+        en="  Workers: {current}/{maximum}  {limit}",
+        tw="  並行：{current}/{maximum}  {limit}",
+        hk="  並行：{current}/{maximum}  {limit}",
+    )
+    _register(
+        "标准输入不是终端，按键不可用",
+        en="Keys unavailable: stdin is not a terminal",
+        tw="標準輸入不是終端機，按鍵不可用",
+        hk="標準輸入不是終端機，按鍵不可用",
+    )
+    _register(
+        "再按 Q 确认取消，其他键撤销",
+        en="Press Q again to confirm cancel; any other key cancels",
+        tw="再按 Q 確認取消，其他鍵撤銷",
+        hk="再按 Q 確認取消，其他鍵撤銷",
+    )
+    _register("空格", en="Space", tw="空格", hk="空格")
+    _register("暂停/继续", en="Pause/resume", tw="暫停/繼續", hk="暫停/繼續")
+    _register("速度", en="Speed", tw="速度", hk="速度")
+    _register("帮助", en="Help", tw="說明", hk="說明")
+    _register("取消", en="Cancel", tw="取消", hk="取消")
+    _register("撤销/关闭", en="Undo/close", tw="撤銷/關閉", hk="撤銷/關閉")
+    _register("按键与运行说明", en="Keys and operation help", tw="按鍵與操作說明", hk="按鍵與操作說明")
+    _register("  空格   ", en="  Space  ", tw="  空格   ", hk="  空格   ")
+    _register("  自动   ", en="  Auto   ", tw="  自動   ", hk="  自動   ")
+    _register("  全速   ", en="  Full   ", tw="  全速   ", hk="  全速   ")
+    _register("  中/低速", en="  Med/Low", tw="  中/低速", hk="  中/低速")
+    _register(
+        "暂停/继续：第一次按等待当前文件完成，再按一次块边界暂停；已暂停时按空格继续",
+        en="Pause/resume: first press waits for the current file to finish; press again to pause at a block boundary; press Space while paused to resume",
+        tw="暫停/繼續：第一次按等待目前檔案完成，再按一次在區塊邊界暫停；已暫停時按空格繼續",
+        hk="暫停/繼續：第一次按等待目前檔案完成，再按一次在區塊邊界暫停；已暫停時按空格繼續",
+    )
+    _register(
+        "速度档位：自动 → 全速 → 中速 → 低速 → 自动",
+        en="Speed mode: Auto → Full → Medium → Low → Auto",
+        tw="速度檔位：自動 → 全速 → 中速 → 低速 → 自動",
+        hk="速度檔位：自動 → 全速 → 中速 → 低速 → 自動",
+    )
+    _register(
+        "打开或关闭本帮助",
+        en="Open or close this help",
+        tw="開啟或關閉本說明",
+        hk="開啟或關閉本說明",
+    )
+    _register(
+        "连按两次确认取消；其他键撤销，已写数据与检查点保留",
+        en="Press twice to confirm cancellation; any other key cancels it; written data and checkpoints are kept",
+        tw="連按兩次確認取消；其他鍵撤銷，已寫入資料與檢查點保留",
+        hk="連按兩次確認取消；其他鍵撤銷，已寫入資料與檢查點保留",
+    )
+    _register(
+        "关闭帮助、撤销取消确认，或取消尚未生效的暂停请求",
+        en="Close help, cancel a pending cancellation, or cancel a pause request that has not taken effect",
+        tw="關閉說明、撤銷取消確認，或取消尚未生效的暫停請求",
+        hk="關閉說明、撤銷取消確認，或取消尚未生效的暫停請求",
+    )
+    _register(
+        "依据吞吐、系统 CPU/内存和磁盘活动时间调整并发",
+        en="Adjusts concurrency based on throughput, system CPU/memory, and disk active time",
+        tw="依據輸送量、系統 CPU/記憶體和磁碟活動時間調整並行數",
+        hk="依據輸送量、系統 CPU/記憶體和磁碟活動時間調整並行數",
+    )
+    _register(
+        "不启用 CPU、内存与磁盘活动保护，达到无显著增益的并发即停止增加",
+        en="Disables CPU, memory, and disk activity protection; stops increasing concurrency once adding workers yields no significant gain",
+        tw="不啟用 CPU、記憶體與磁碟活動保護，達到無顯著增益的並行數即停止增加",
+        hk="不啟用 CPU、記憶體與磁碟活動保護，達到無顯著增益的並行數即停止增加",
+    )
+    _register(
+        "按实测峰值速率的比例整体限速，并按档位减少并发",
+        en="Applies an overall rate limit as a fraction of the measured peak rate and reduces concurrency by mode",
+        tw="按實測峰值速率的比例整體限速，並依檔位減少並行數",
+        hk="按實測峰值速率的比例整體限速，並依檔位減少並行數",
+    )
+    _register(
+        "峰值校准中",
+        en="Calibrating peak",
+        tw="峰值校準中",
+        hk="峰值校準中",
+    )
+    _register(
+        "实测峰值 {rate}，最优并发 {workers}",
+        en="Measured peak {rate}, optimal concurrency {workers}",
+        tw="實測峰值 {rate}，最佳並行數 {workers}",
+        hk="實測峰值 {rate}，最佳並行數 {workers}",
+    )
+    _register(
+        "  {peak}；当前并发 {current}/{maximum}；{limit}",
+        en="  {peak}; current concurrency {current}/{maximum}; {limit}",
+        tw="  {peak}；目前並行數 {current}/{maximum}；{limit}",
+        hk="  {peak}；目前並行數 {current}/{maximum}；{limit}",
+    )
+    _register(
+        "  最近系统磁盘活动时间：{percent}%（仅自动档参与保护）",
+        en="  Recent system disk active time: {percent}% (used for protection in Auto mode only)",
+        tw="  最近系統磁碟活動時間：{percent}%（僅自動檔參與保護）",
+        hk="  最近系統磁碟活動時間：{percent}%（僅自動檔參與保護）",
+    )
+    _register("总进度", en="Overall", tw="總進度", hk="總進度")
+    _register("全部文件", en="All files", tw="全部檔案", hk="全部檔案")
+    _register("剩 {time}", en="ETA {time}", tw="剩 {time}", hk="剩 {time}")
+    _register(
+        "……帮助内容因终端高度不足已截断",
+        en="... help content truncated because the terminal is too short",
+        tw="……說明內容因終端機高度不足已截斷",
+        hk="……說明內容因終端機高度不足已截斷",
+    )
+    _register(
+        "另 {count} 个活动线程未显示（增大终端高度可查看）",
+        en="{count} more active workers not shown (increase terminal height to view)",
+        tw="另 {count} 個執行緒未顯示（加大終端機高度可查看）",
+        hk="另 {count} 個活動執行緒未顯示（增大終端機高度可查看）",
+    )
+    _register(
+        "{done}/{total} 文件",
+        en="{done}/{total} files",
+        tw="{done}/{total} 檔案",
+        hk="{done}/{total} 檔案",
+    )
+
+    # ---- CLI -----------------------------------------------------------
+    _register(
+        "着色策略：auto 自动、always 总是、never 关闭",
+        en="Colorize output: auto, always, or never",
+        tw="著色策略：auto 自動、always 總是、never 關閉",
+        hk="著色策略：auto 自動、always 總是、never 關閉",
+    )
+    _register(
+        "界面语言：auto 自动，或 en_US、zh_CN、zh_TW、zh_HK",
+        en="Interface language: auto, en_US, zh_CN, zh_TW, or zh_HK",
+        tw="介面語言：auto 自動，或 en_US、zh_CN、zh_TW、zh_HK",
+        hk="介面語言：auto 自動，或 en_US、zh_CN、zh_TW、zh_HK",
+    )
+    _register(
+        "不支持的语言：{value}（可选 auto、en_US、zh_CN、zh_TW、zh_HK）",
+        en="Unsupported language: {value} (choose auto, en_US, zh_CN, zh_TW, or zh_HK)",
+        tw="不支援的語言：{value}（可選 auto、en_US、zh_CN、zh_TW、zh_HK）",
+        hk="不支援的語言：{value}（可選 auto、en_US、zh_CN、zh_TW、zh_HK）",
+    )
+    _register("必须是正整数", en="must be a positive integer", tw="必須是正整數", hk="必須是正整數")
+    _register(
+        "必须是非负整数",
+        en="must be a non-negative integer",
+        tw="必須是非負整數",
+        hk="必須是非負整數",
+    )
+    _register(
+        "QuickFileSync：基于 BLAKE3 内容哈希的本地增量文件同步工具。默认以 src 为准新增和覆盖，不删除目标多余文件。",
+        en="QuickFileSync: a local incremental file sync tool based on BLAKE3 content hashing. By default src is authoritative for additions and overwrites; extra destination files are kept.",
+        tw="QuickFileSync：以 BLAKE3 內容雜湊為基礎的本機增量檔案同步工具。預設以 src 為準新增和覆寫，不刪除目標多餘檔案。",
+        hk="QuickFileSync：以 BLAKE3 內容雜湊為基礎的本機增量檔案同步工具。預設以 src 為準新增和覆寫，不刪除目標多餘檔案。",
+    )
+    _register(
+        "完整同步：两端分别建表（独立进度）→ 对比 → 实时进度仪表盘传输 → 可选镜像删除。",
+        en="Full sync: build both hash tables (independent progress) → compare → transfer with a live progress dashboard → optional mirror deletion.",
+        tw="完整同步：兩端分別建表（獨立進度）→ 比對 → 即時進度儀表板傳輸 → 可選鏡像刪除。",
+        hk="完整同步：兩端分別建表（獨立進度）→ 比對 → 即時進度儀表板傳輸 → 可選鏡像刪除。",
+    )
+    _register("命令", en="Commands", tw="命令", hk="命令")
+    _register("子命令", en="subcommand", tw="子命令", hk="子命令")
+    _register("显示版本号并退出", en="show program's version number and exit", tw="顯示版本號碼並結束", hk="顯示版本號碼並結束")
+    _register("位置参数", en="Positional arguments", tw="位置參數", hk="位置參數")
+    _register("选项", en="Options", tw="選項", hk="選項")
+    _register("用法：", en="Usage: ", tw="用法：", hk="用法：")
+    _register("显示此帮助并退出", en="show this help message and exit", tw="顯示此說明並結束", hk="顯示此說明並結束")
+    _register("更新两端哈希表、对比并同步", en="Update both hash tables, compare, and sync", tw="更新兩端雜湊表、比對並同步", hk="更新兩端雜湊表、比對並同步")
+    _register("源目录（只读，.qfs 除外）", en="Source directory (read-only except .qfs)", tw="來源目錄（唯讀，.qfs 除外）", hk="來源目錄（唯讀，.qfs 除外）")
+    _register("目标目录", en="Destination directory", tw="目標目錄", hk="目標目錄")
+    _register("模式", en="PATTERN", tw="模式", hk="模式")
+    _register(
+        "Git 风格排除规则，可重复且按顺序生效",
+        en="Git-style exclusion rule; may be repeated and applies in order",
+        tw="Git 風格排除規則，可重複且依序生效",
+        hk="Git 風格排除規則，可重複且依序生效",
+    )
+    _register(
+        "忽略缓存，强制重算全部哈希",
+        en="Ignore the cache and recompute all hashes",
+        tw="忽略快取，強制重算全部雜湊",
+        hk="忽略快取，強制重算全部雜湊",
+    )
+    _register(
+        "更新哈希表并显示计划，但不写目标文件、不删除",
+        en="Update hash tables and show the plan, without writing destination files or deleting anything",
+        tw="更新雜湊表並顯示計畫，但不寫入目標檔案、不刪除",
+        hk="更新雜湊表並顯示計劃，但不寫入目標檔案、不刪除",
+    )
+    _register(
+        "启用镜像删除（需确认）",
+        en="Enable mirror deletion (requires confirmation)",
+        tw="啟用鏡像刪除（需確認）",
+        hk="啟用鏡像刪除（需確認）",
+    )
+    _register(
+        "与 --delete 连用，允许隔离可完整移除的类型冲突障碍",
+        en="Use with --delete to allow quarantining fully removable type-conflict obstacles",
+        tw="與 --delete 連用，允許隔離可完整移除的類型衝突障礙",
+        hk="與 --delete 連用，允許隔離可完整移除的類型衝突障礙",
+    )
+    _register(
+        "跳过删除交互确认",
+        en="Skip interactive deletion confirmation",
+        tw="略過刪除互動確認",
+        hk="略過刪除互動確認",
+    )
+    _register(
+        "丢弃旧传输进度从头开始",
+        en="Discard old transfer progress and start over",
+        tw="捨棄舊傳輸進度並從頭開始",
+        hk="捨棄舊傳輸進度並從頭開始",
+    )
+    _register("并行上限", en="Maximum concurrency", tw="並行上限", hk="並行上限")
+    _register(
+        "单文件失败后的自动重试次数（默认 3）",
+        en="Automatic retries after a per-file failure (default 3)",
+        tw="單一檔案失敗後的自動重試次數（預設 3）",
+        hk="單一檔案失敗後的自動重試次數（預設 3）",
+    )
+    _register(
+        "只更新一端的指定角色哈希表",
+        en="Update only one endpoint's hash table for the given role",
+        tw="只更新一端的指定角色雜湊表",
+        hk="只更新一端的指定角色雜湊表",
+    )
+    _register(
+        "扫描一个根目录并原子写入 .qfs/hashes-src.sqlite3 或 hashes-dst.sqlite3。",
+        en="Scan one root directory and atomically write .qfs/hashes-src.sqlite3 or hashes-dst.sqlite3.",
+        tw="掃描一個根目錄並原子寫入 .qfs/hashes-src.sqlite3 或 hashes-dst.sqlite3。",
+        hk="掃描一個根目錄並原子寫入 .qfs/hashes-src.sqlite3 或 hashes-dst.sqlite3。",
+    )
+    _register("目录根路径", en="Root directory path", tw="目錄根路徑", hk="目錄根路徑")
+    _register(
+        "哈希表角色：src 或 dst",
+        en="Hash table role: src or dst",
+        tw="雜湊表角色：src 或 dst",
+        hk="雜湊表角色：src 或 dst",
+    )
+    _register(
+        "忽略缓存，强制重算",
+        en="Ignore the cache and recompute",
+        tw="忽略快取，強制重算",
+        hk="忽略快取，強制重算",
+    )
+    _register(
+        "只读已有哈希表并显示计划",
+        en="Read existing hash tables and show the plan only",
+        tw="唯讀現有雜湊表並顯示計畫",
+        hk="唯讀現有雜湊表並顯示計劃",
+    )
+    _register(
+        "不扫描、不计算哈希、不写文件；要求两端表使用相同排除规则。",
+        en="Does not scan, hash, or write files; both tables must use the same exclusion rules.",
+        tw="不掃描、不計算雜湊、不寫入檔案；要求兩端表使用相同排除規則。",
+        hk="不掃描、不計算雜湊、不寫入檔案；要求兩端表使用相同排除規則。",
+    )
+    _register("源目录", en="Source directory", tw="來源目錄", hk="來源目錄")
+    _register(
+        "在计划中包含多余项删除",
+        en="Include deletion of extra items in the plan",
+        tw="在計畫中包含多餘項目刪除",
+        hk="在計劃中包含多餘項目刪除",
+    )
+    _register(
+        "正在建立 {role} 哈希表：{root}",
+        en="Building {role} hash table: {root}",
+        tw="正在建立 {role} 雜湊表：{root}",
+        hk="正在建立 {role} 雜湊表：{root}",
+    )
+    _register(
+        "完成：{count} 个条目，复用 {hits}，重算 {hashed} 个文件。",
+        en="Done: {count} entries, {hits} reused, {hashed} files rehashed.",
+        tw="完成：{count} 個項目，重用 {hits}，重算 {hashed} 個檔案。",
+        hk="完成：{count} 個項目，重用 {hits}，重算 {hashed} 個檔案。",
+    )
+    _register(
+        "警告：另有 {count} 条记录未显示。",
+        en="Warning: {count} more records not shown.",
+        tw="警告：另有 {count} 條記錄未顯示。",
+        hk="警告：另有 {count} 條記錄未顯示。",
+    )
+    _register(
+        "请先运行：qfs hash {root} --role {role}",
+        en="Run this first: qfs hash {root} --role {role}",
+        tw="請先執行：qfs hash {root} --role {role}",
+        hk="請先執行：qfs hash {root} --role {role}",
+    )
+    _register(
+        "存在路径类型冲突；完整同步会在写入前中止。",
+        en="Path type conflicts exist; a full sync will stop before writing.",
+        tw="存在路徑類型衝突；完整同步會在寫入前中止。",
+        hk="存在路徑類型衝突；完整同步會在寫入前中止。",
+    )
+    _register("未知命令：{command}", en="Unknown command: {command}", tw="未知命令：{command}", hk="未知命令：{command}")
+    _register("错误：{message}", en="Error: {message}", tw="錯誤：{message}", hk="錯誤：{message}")
+    _register("错误：已中断。", en="Error: interrupted.", tw="錯誤：已中斷。", hk="錯誤：已中斷。")
+
+    # ---- localised argparse built-ins ---------------------------------
+    _register(
+        "缺少必需的参数：{names}",
+        en="the following arguments are required: {names}",
+        tw="缺少必要的參數：{names}",
+        hk="缺少必要的參數：{names}",
+    )
+    _register(
+        "无法识别的参数：{names}",
+        en="unrecognized arguments: {names}",
+        tw="無法識別的參數：{names}",
+        hk="無法識別的參數：{names}",
+    )
+    _register(
+        "参数 {name} 需要一个值",
+        en="argument {name}: expected one argument",
+        tw="參數 {name} 需要一個值",
+        hk="參數 {name} 需要一個值",
+    )
+    _register(
+        "参数 {name} 的取值无效：{value}（可选：{choices}）",
+        en="argument {name}: invalid choice: {value} (choose from {choices})",
+        tw="參數 {name} 的值無效：{value}（可選：{choices}）",
+        hk="參數 {name} 的值無效：{value}（可選：{choices}）",
+    )
+    _register(
+        "参数 {name}：{message}",
+        en="argument {name}: {message}",
+        tw="參數 {name}：{message}",
+        hk="參數 {name}：{message}",
+    )
+    for key, values in _TRANSLATIONS.items():
+        _EN[key] = values["en_US"]
+        _ZH_TW[key] = values["zh_TW"]
+        _ZH_HK[key] = values["zh_HK"]
+
+
+_load_catalog()
+_current = detect_language()
+
+
+def tr(text: str) -> str:
+    """Translate a zh_CN source message into the current interface language."""
+    language = current_language()
+    if language is Language.ZH_CN:
+        return text
+    return _CATALOG[language].get(text, text)
+
+
+def translated_keys() -> tuple[str, ...]:
+    """Return every registered zh_CN source key (used by catalog checks)."""
+    return tuple(_TRANSLATIONS)
+
+
+def has_translation(key: str, language: Language) -> bool:
+    return key in _CATALOG[language]

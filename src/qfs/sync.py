@@ -48,6 +48,7 @@ from qfs.fs import (
     validate_root,
 )
 from qfs.hashing import hash_root
+from qfs.i18n import tr
 from qfs.models import (
     Conflict,
     Entry,
@@ -103,7 +104,9 @@ def _human_size(value: int) -> str:
 def _sample(items: list[str], limit: int = 8) -> list[str]:
     lines = [f"  - {item}" for item in items[:limit]]
     if len(items) > limit:
-        lines.append(f"  - ……另有 {len(items) - limit} 项")
+        lines.append(
+            "  - " + tr("……另有 {count} 项").format(count=len(items) - limit)
+        )
     return lines
 
 
@@ -117,29 +120,63 @@ def emit_plan(
     new_count = sum(1 for item in plan.transfers if not item.overwrite)
     replace_count = len(plan.transfers) - new_count
     lines = [
-        "同步计划：",
-        f"  传输文件：{len(plan.transfers)} 个（新增 {new_count}，覆盖 {replace_count}），"
-        f"共 {_human_size(plan.transfer_bytes)}",
-        f"  创建目录：{len(plan.mkdirs)} 个",
-        f"  内容相同：{plan.noop_files} 个文件",
+        tr("同步计划："),
+        tr(
+            "  传输文件：{count} 个（新增 {new}，覆盖 {replace}），共 {size}"
+        ).format(
+            count=len(plan.transfers),
+            new=new_count,
+            replace=replace_count,
+            size=_human_size(plan.transfer_bytes),
+        ),
+        tr("  创建目录：{count} 个").format(count=len(plan.mkdirs)),
+        tr("  内容相同：{count} 个文件").format(count=plan.noop_files),
     ]
     if plan.special_skips:
-        lines.append(f"  跳过特殊项：{len(plan.special_skips)} 个")
+        lines.append(
+            tr("  跳过特殊项：{count} 个").format(
+                count=len(plan.special_skips)
+            )
+        )
     if obstacles:
-        lines.append(f"  隔离障碍：{len(obstacles)} 个（已由 --delete --force 授权）")
+        lines.append(
+            tr("  隔离障碍：{count} 个（已由 --delete --force 授权）").format(
+                count=len(obstacles)
+            )
+        )
         lines.extend(_sample([format_conflict(c) for c in obstacles]))
     if plan.conflicts and not obstacles:
-        lines.append(f"  类型冲突：{len(plan.conflicts)} 个")
+        lines.append(
+            tr("  类型冲突：{count} 个").format(count=len(plan.conflicts))
+        )
         lines.extend(_sample([format_conflict(c) for c in plan.conflicts]))
     if delete:
         lines.append(
-            f"  删除多余项：{len(plan.delete_files)} 个文件、{len(plan.delete_dirs)} 个目录"
+            tr("  删除多余项：{files} 个文件、{dirs} 个目录").format(
+                files=len(plan.delete_files),
+                dirs=len(plan.delete_dirs),
+            )
         )
         if plan.deletions:
-            lines.extend(_sample([f"删除 {e.rel_path}" for e in plan.deletions]))
+            lines.extend(
+                _sample(
+                    [
+                        tr("删除 {path}").format(path=e.rel_path)
+                        for e in plan.deletions
+                    ]
+                )
+            )
     else:
-        lines.append("  目标端多余项：保留（未启用 --delete）")
-    lines.extend(_sample([f"传输 {item.entry.rel_path}" for item in plan.transfers], 6))
+        lines.append(tr("  目标端多余项：保留（未启用 --delete）"))
+    lines.extend(
+        _sample(
+            [
+                tr("传输 {path}").format(path=item.entry.rel_path)
+                for item in plan.transfers
+            ],
+            6,
+        )
+    )
     emit("\n".join(lines))
 
 
@@ -147,18 +184,26 @@ def _confirm_message(
     plan: SyncPlan,
     obstacles: list[Conflict],
 ) -> str:
-    lines = ["即将执行删除或清除障碍，操作不可撤销："]
+    lines = [tr("即将执行删除或清除障碍，操作不可撤销：")]
     if obstacles:
-        lines.append(f"  - 隔离 {len(obstacles)} 个路径类型障碍")
+        lines.append(
+            tr("  - 隔离 {count} 个路径类型障碍").format(count=len(obstacles))
+        )
         lines.extend(_sample([format_conflict(c) for c in obstacles], 5))
     if plan.delete_files:
         lines.append(
-            f"  - 删除 {len(plan.delete_files)} 个多余文件，"
-            f"{_human_size(sum(e.size or 0 for e in plan.delete_files))}"
+            tr("  - 删除 {count} 个多余文件，{size}").format(
+                count=len(plan.delete_files),
+                size=_human_size(sum(e.size or 0 for e in plan.delete_files)),
+            )
         )
     if plan.delete_dirs:
-        lines.append(f"  - 尝试移除 {len(plan.delete_dirs)} 个空目录")
-    lines.append("输入 y 确认，其他输入取消：")
+        lines.append(
+            tr("  - 尝试移除 {count} 个空目录").format(
+                count=len(plan.delete_dirs)
+            )
+        )
+    lines.append(tr("输入 y 确认，其他输入取消："))
     return "\n".join(lines)
 
 
@@ -223,33 +268,55 @@ def _validate_obstacles(
     if not plan.conflicts:
         return
     if not (delete and force):
-        lines = [f"发现 {len(plan.conflicts)} 个路径类型冲突；未写入任何目标文件。"]
+        lines = [
+            tr(
+                "发现 {count} 个路径类型冲突；未写入任何目标文件。"
+            ).format(count=len(plan.conflicts))
+        ]
         lines.extend(_sample([format_conflict(c) for c in plan.conflicts], 12))
-        lines.append("加 --delete --force 并确认后可隔离可移除的障碍。")
+        lines.append(tr("加 --delete --force 并确认后可隔离可移除的障碍。"))
         raise PlanError("\n".join(lines))
 
     planned_delete_keys = {entry.path_key for entry in plan.deletions}
     for conflict in plan.conflicts:
         if conflict.dst_kind is EntryKind.SPECIAL:
             raise PlanError(
-                f"冲突障碍是特殊项，不能自动移除：{conflict.rel_path}"
+                tr("冲突障碍是特殊项，不能自动移除：{path}").format(
+                    path=conflict.rel_path
+                )
             )
         dst_entry = dst_snapshot.entries.get(conflict.path_key)
         if dst_entry is None:
-            raise PlanError(f"冲突目标已不存在，请重新规划：{conflict.rel_path}")
+            raise PlanError(
+                tr("冲突目标已不存在，请重新规划：{path}").format(
+                    path=conflict.rel_path
+                )
+            )
         path = fs_join(dst_root, dst_entry.rel_path)
         try:
             st = os.lstat(api_path(path))
         except OSError as exc:
-            raise PlanError(f"无法读取冲突障碍：{path}：{exc}") from exc
+            raise PlanError(
+                tr("无法读取冲突障碍：{path}：{exc}").format(
+                    path=path, exc=exc
+                )
+            ) from exc
         if _stat_is_reparse(st):
-            raise PlanError(f"冲突障碍是链接或重解析点，不能移除：{path}")
+            raise PlanError(
+                tr("冲突障碍是链接或重解析点，不能移除：{path}").format(
+                    path=path
+                )
+            )
         if conflict.dst_kind is EntryKind.FILE:
             if not stat.S_ISREG(st.st_mode):
-                raise PlanError(f"冲突障碍已变化，请重新运行：{path}")
+                raise PlanError(
+                    tr("冲突障碍已变化，请重新运行：{path}").format(path=path)
+                )
         elif conflict.dst_kind is EntryKind.DIR:
             if not stat.S_ISDIR(st.st_mode):
-                raise PlanError(f"冲突障碍已变化，请重新运行：{path}")
+                raise PlanError(
+                    tr("冲突障碍已变化，请重新运行：{path}").format(path=path)
+                )
             if not _obstacle_dir_removable(
                 dst_root,
                 dst_entry.rel_path,
@@ -258,11 +325,15 @@ def _validate_obstacles(
                 planned_delete_keys,
             ):
                 raise PlanError(
-                    "冲突目录包含被排除、特殊、不可读或未列入删除计划的内容，"
-                    f"不能安全隔离：{dst_entry.rel_path}"
+                    tr(
+                        "冲突目录包含被排除、特殊、不可读或未列入删除计划的内容，"
+                        "不能安全隔离：{path}"
+                    ).format(path=dst_entry.rel_path)
                 )
         else:
-            raise PlanError(f"未知冲突类型：{conflict.dst_kind}")
+            raise PlanError(
+                tr("未知冲突类型：{kind}").format(kind=conflict.dst_kind)
+            )
         _ = src_snapshot
 
 
@@ -296,15 +367,25 @@ def _quarantine_obstacles(
         for index, conflict in enumerate(ordered):
             dst_entry = dst_snapshot.entries.get(conflict.path_key)
             if dst_entry is None:
-                raise PlanError(f"冲突目标已不存在：{conflict.rel_path}")
+                raise PlanError(
+                    tr("冲突目标已不存在：{path}").format(
+                        path=conflict.rel_path
+                    )
+                )
             source = fs_join(dst_root, dst_entry.rel_path)
             st = os.lstat(api_path(source))
             if _stat_is_reparse(st):
-                raise PlanError(f"障碍是链接或重解析点：{source}")
+                raise PlanError(
+                    tr("障碍是链接或重解析点：{path}").format(path=source)
+                )
             if conflict.dst_kind is EntryKind.DIR and not stat.S_ISDIR(st.st_mode):
-                raise PlanError(f"障碍类型已变化：{source}")
+                raise PlanError(
+                    tr("障碍类型已变化：{path}").format(path=source)
+                )
             if conflict.dst_kind is EntryKind.FILE and not stat.S_ISREG(st.st_mode):
-                raise PlanError(f"障碍类型已变化：{source}")
+                raise PlanError(
+                    tr("障碍类型已变化：{path}").format(path=source)
+                )
             stored = run_dir / f"{index:04d}.obstacle"
             os.rename(api_path(source), api_path(stored))
             records.append(
@@ -330,12 +411,11 @@ def _quarantine_obstacles(
                 pass
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
-        message = f"隔离冲突障碍失败：{exc}"
+        message = tr("隔离冲突障碍失败：{exc}").format(exc=exc)
         if restore_failed:
-            message += (
-                f"；以下路径未能恢复，保留在隔离区 {run_dir}："
-                + "、".join(restore_failed)
-            )
+            message += tr(
+                "；以下路径未能恢复，保留在隔离区 {run_dir}：{paths}"
+            ).format(run_dir=run_dir, paths="、".join(restore_failed))
         raise PlanError(message) from exc
     return run_dir, records
 
@@ -359,13 +439,25 @@ def _create_directories(
             try:
                 os.mkdir(raw)
             except OSError as exc:
-                raise PlanError(f"无法创建目标目录 {entry.rel_path}：{exc}") from exc
+                raise PlanError(
+                    tr("无法创建目标目录 {path}：{exc}").format(
+                        path=entry.rel_path, exc=exc
+                    )
+                ) from exc
         try:
             st = os.lstat(raw)
         except OSError as exc:
-            raise PlanError(f"无法读取目标目录 {entry.rel_path}：{exc}") from exc
+            raise PlanError(
+                tr("无法读取目标目录 {path}：{exc}").format(
+                    path=entry.rel_path, exc=exc
+                )
+            ) from exc
         if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-            raise PlanError(f"目标目录路径不是真实目录：{entry.rel_path}")
+            raise PlanError(
+                tr("目标目录路径不是真实目录：{path}").format(
+                    path=entry.rel_path
+                )
+            )
         updates.append(
             Entry(
                 rel_path=entry.rel_path,
@@ -400,13 +492,21 @@ def _delete_extras(
             removed_keys.append(entry.path_key)
             continue
         except OSError as exc:
-            failures.append(f"{entry.rel_path}: 无法读取待删文件：{exc}")
+            failures.append(
+                tr("{path}: 无法读取待删文件：{exc}").format(
+                    path=entry.rel_path, exc=exc
+                )
+            )
             continue
         if _stat_is_reparse(st) or not stat.S_ISREG(st.st_mode):
-            failures.append(f"{entry.rel_path}: 已变为其他类型，未删除")
+            failures.append(
+                tr("{path}: 已变为其他类型，未删除").format(path=entry.rel_path)
+            )
             continue
         if st.st_size != entry.size or st.st_mtime_ns != entry.mtime_ns:
-            failures.append(f"{entry.rel_path}: 规划后已变化，未删除")
+            failures.append(
+                tr("{path}: 规划后已变化，未删除").format(path=entry.rel_path)
+            )
             continue
         try:
             os.unlink(raw)
@@ -414,7 +514,11 @@ def _delete_extras(
             removed_keys.append(entry.path_key)
             continue
         except OSError as exc:
-            failures.append(f"{entry.rel_path}: 删除失败：{exc}")
+            failures.append(
+                tr("{path}: 删除失败：{exc}").format(
+                    path=entry.rel_path, exc=exc
+                )
+            )
             continue
         removed_keys.append(entry.path_key)
         deleted_actual += 1
@@ -432,10 +536,16 @@ def _delete_extras(
             removed_keys.append(entry.path_key)
             continue
         except OSError as exc:
-            failures.append(f"{entry.rel_path}: 无法读取待删目录：{exc}")
+            failures.append(
+                tr("{path}: 无法读取待删目录：{exc}").format(
+                    path=entry.rel_path, exc=exc
+                )
+            )
             continue
         if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-            failures.append(f"{entry.rel_path}: 已变为其他类型，未删除")
+            failures.append(
+                tr("{path}: 已变为其他类型，未删除").format(path=entry.rel_path)
+            )
             continue
         try:
             os.rmdir(raw)
@@ -445,10 +555,16 @@ def _delete_extras(
         except OSError as exc:
             if _is_not_empty_error(exc):
                 notes.append(
-                    f"保留目录（非空，可能含被排除项、特殊项或新内容）：{entry.rel_path}"
+                    tr(
+                        "保留目录（非空，可能含被排除项、特殊项或新内容）：{path}"
+                    ).format(path=entry.rel_path)
                 )
                 continue
-            failures.append(f"{entry.rel_path}: 删除目录失败：{exc}")
+            failures.append(
+                tr("{path}: 删除目录失败：{exc}").format(
+                    path=entry.rel_path, exc=exc
+                )
+            )
             continue
         removed_keys.append(entry.path_key)
         deleted_actual += 1
@@ -459,7 +575,11 @@ def _purge_tree(path: Path) -> None:
     raw = api_path(path)
     st = os.lstat(raw)
     if _stat_is_reparse(st):
-        raise OSError(f"隔离区内出现链接或重解析点，停止清除：{path}")
+        raise OSError(
+            tr("隔离区内出现链接或重解析点，停止清除：{path}").format(
+                path=path
+            )
+        )
     if stat.S_ISDIR(st.st_mode):
         with os.scandir(raw) as iterator:
             names = [entry.name for entry in iterator]
@@ -499,9 +619,9 @@ def sync_roots(
 ) -> SyncResult:
     """Execute or preview a one-way sync from src_root to dst_root."""
     if force and not delete:
-        raise UsageError("--force 只能与 --delete 一起使用。")
+        raise UsageError(tr("--force 只能与 --delete 一起使用。"))
     if retries < 0:
-        raise UsageError("--retries 不能为负数。")
+        raise UsageError(tr("--retries 不能为负数。"))
     if console is None:
         console = Console()
     src = validate_root(src_root)
@@ -543,47 +663,69 @@ def _sync_locked(
     emit: Callable[[str], None],
     console: Console,
 ) -> SyncResult:
-    emit("[1/4] 扫描并计算源端哈希表……")
+    emit(tr("[1/4] 扫描并计算源端哈希表……"))
     src_build = hash_root(
         src,
         Role.SRC,
         rules,
         rehash=rehash,
         jobs=jobs,
-        progress=HashProgressUI("哈希表·src", console),
+        progress=HashProgressUI(
+            tr("哈希表·{role}").format(role=Role.SRC.value), console
+        ),
     )
     emit(
-        f"  源端：{len(src_build.snapshot.entries)} 个条目，"
-        f"复用 {src_build.cache_hits}，重算 {src_build.hashed_files}，"
-        f"读取 {_human_size(src_build.hashed_bytes)}"
+        tr(
+            "  源端：{entries} 个条目，复用 {hits}，重算 {hashed}，读取 {size}"
+        ).format(
+            entries=len(src_build.snapshot.entries),
+            hits=src_build.cache_hits,
+            hashed=src_build.hashed_files,
+            size=_human_size(src_build.hashed_bytes),
+        )
     )
     for warning in src_build.warnings[:20]:
-        emit(f"  警告：{warning}")
+        emit(tr("  警告：{message}").format(message=warning))
     if len(src_build.warnings) > 20:
-        emit(f"  警告：另有 {len(src_build.warnings) - 20} 条特殊项跳过记录")
+        emit(
+            tr("  警告：另有 {count} 条特殊项跳过记录").format(
+                count=len(src_build.warnings) - 20
+            )
+        )
 
-    emit("[2/4] 扫描并计算目标端哈希表……")
+    emit(tr("[2/4] 扫描并计算目标端哈希表……"))
     dst_build = hash_root(
         dst,
         Role.DST,
         rules,
         rehash=rehash,
         jobs=jobs,
-        progress=HashProgressUI("哈希表·dst", console),
+        progress=HashProgressUI(
+            tr("哈希表·{role}").format(role=Role.DST.value), console
+        ),
     )
     emit(
-        f"  目标端：{len(dst_build.snapshot.entries)} 个条目，"
-        f"复用 {dst_build.cache_hits}，重算 {dst_build.hashed_files}，"
-        f"读取 {_human_size(dst_build.hashed_bytes)}"
+        tr(
+            "  目标端：{entries} 个条目，复用 {hits}，重算 {hashed}，读取 {size}"
+        ).format(
+            entries=len(dst_build.snapshot.entries),
+            hits=dst_build.cache_hits,
+            hashed=dst_build.hashed_files,
+            size=_human_size(dst_build.hashed_bytes),
+        )
     )
     for warning in dst_build.warnings[:20]:
-        emit(f"  警告：{warning}")
+        emit(tr("  警告：{message}").format(message=warning))
     if len(dst_build.warnings) > 20:
-        emit(f"  警告：另有 {len(dst_build.warnings) - 20} 条特殊项跳过记录")
+        emit(
+            tr("  警告：另有 {count} 条特殊项跳过记录").format(
+                count=len(dst_build.warnings) - 20
+            )
+        )
 
     src_snapshot = src_build.snapshot
     dst_snapshot = dst_build.snapshot
-    emit("[3/4] 对比哈希表……")
+    emit(tr("[3/4] 对比哈希表……"))
     plan = build_plan(src_snapshot, dst_snapshot, delete=delete)
     obstacles: list[Conflict] = []
     if plan.conflicts:
@@ -614,22 +756,28 @@ def _sync_locked(
                 continue
             src_entry = src_snapshot.entries.get(conflict.path_key)
             if src_entry is None or src_entry.kind is not EntryKind.FILE:
-                raise PlanError(f"冲突源条目已缺失：{conflict.rel_path}")
+                raise PlanError(
+                    tr("冲突源条目已缺失：{path}").format(
+                        path=conflict.rel_path
+                    )
+                )
             plan.transfers.append(TransferItem(entry=src_entry, overwrite=False))
             planned_transfer_keys.add(conflict.path_key)
         plan.transfers.sort(key=lambda item: item.entry.rel_path)
     emit_plan(emit, plan, delete=delete, obstacles=obstacles)
 
     if dry_run:
-        emit("干跑结束：未写入目标文件，未执行删除或隔离。")
+        emit(tr("干跑结束：未写入目标文件，未执行删除或隔离。"))
         return SyncResult(exit_code=0, dry_run=True)
 
     needs_delete = bool(plan.deletions or obstacles)
     if needs_delete and not yes:
         if confirm is None:
-            raise PlanError("此操作需要删除确认；非交互环境请显式加 --yes。")
+            raise PlanError(
+                tr("此操作需要删除确认；非交互环境请显式加 --yes。")
+            )
         if not confirm(_confirm_message(plan, obstacles)):
-            raise CancelledError("已取消删除；未修改目标。")
+            raise CancelledError(tr("已取消删除；未修改目标。"))
 
     saved = 0
     resume_progress: dict[str, int] = {}
@@ -642,7 +790,9 @@ def _sync_locked(
     needed = max(0, plan.transfer_bytes - saved)
     if needed > 0 and needed > free_space(dst):
         raise PlanError(
-            f"目标可用空间不足：至少还需 {_human_size(needed)}。"
+            tr("目标可用空间不足：至少还需 {size}。").format(
+                size=_human_size(needed)
+            )
         )
 
     run_dir: Path | None = None
@@ -651,7 +801,11 @@ def _sync_locked(
     if obstacles:
         run_dir, records = _quarantine_obstacles(dst, dst_snapshot, obstacles)
         quarantine_remove_keys = _obstacle_keys(dst_snapshot, obstacles)
-        emit(f"  已隔离 {len(records)} 个障碍到：{run_dir}")
+        emit(
+            tr("  已隔离 {count} 个障碍到：{run_dir}").format(
+                count=len(records), run_dir=run_dir
+            )
+        )
 
     active_keys = {job_key_for(item.entry) for item in plan.transfers}
     cleanup_orphan_partials(dst, active_keys)
@@ -662,18 +816,23 @@ def _sync_locked(
     except QfsError as exc:
         if run_dir is not None:
             raise PlanError(
-                f"{exc}\n已隔离的障碍保留在：{run_dir}"
+                tr("{message}\n已隔离的障碍保留在：{run_dir}").format(
+                    message=exc, run_dir=run_dir
+                )
             ) from exc
         raise
 
-    emit("[4/4] 并行传输文件……")
+    emit(tr("[4/4] 并行传输文件……"))
     failures: list[str] = []
     upserts: list[Entry] = list(created_updates)
     transferred = 0
     table_error: str | None = None
     deleted_count = 0
     emit(
-        f"  传输 {len(plan.transfers)} 个文件，共 {_human_size(plan.transfer_bytes)}"
+        tr("  传输 {count} 个文件，共 {size}").format(
+            count=len(plan.transfers),
+            size=_human_size(plan.transfer_bytes),
+        )
     )
     if plan.transfers:
         limits = worker_limits("transfer", jobs=jobs)
@@ -749,7 +908,11 @@ def _sync_locked(
                 continue
             result_entry = outcome.value
             if not isinstance(result_entry, Entry):
-                failures.append(f"{item.entry.rel_path}: 传输结果异常")
+                failures.append(
+                    tr("{path}: 传输结果异常").format(
+                        path=item.entry.rel_path
+                    )
+                )
                 continue
             upserts.append(result_entry)
             transferred += 1
@@ -765,11 +928,17 @@ def _sync_locked(
                     )
                 except QfsError as exc:
                     table_error = str(exc)
-            message = "已取消；已完成文件保留，续传进度已保存，未执行镜像删除。"
+            message = tr(
+                "已取消；已完成文件保留，续传进度已保存，未执行镜像删除。"
+            )
             if table_error:
-                message += f" 目标哈希表更新失败：{table_error}"
+                message += tr(" 目标哈希表更新失败：{error}").format(
+                    error=table_error
+                )
             if run_dir is not None:
-                message += f" 隔离区保留在：{run_dir}"
+                message += tr(" 隔离区保留在：{run_dir}").format(
+                    run_dir=run_dir
+                )
             raise CancelledError(message)
 
     if upserts or quarantine_remove_keys:
@@ -784,33 +953,56 @@ def _sync_locked(
             table_error = str(exc)
 
     for failure in failures:
-        emit(f"警告：{failure}")
-    emit(
-        f"  已完成传输 {transferred}/{len(plan.transfers)} 个文件"
-        + (f"，失败 {len(failures)} 个" if failures else "")
-    )
+        emit(tr("警告：{message}").format(message=failure))
+    if failures:
+        emit(
+            tr("  已完成传输 {done}/{total} 个文件，失败 {count} 个").format(
+                done=transferred,
+                total=len(plan.transfers),
+                count=len(failures),
+            )
+        )
+    else:
+        emit(
+            tr("  已完成传输 {done}/{total} 个文件").format(
+                done=transferred, total=len(plan.transfers)
+            )
+        )
 
     if failures or table_error:
         if table_error:
-            emit(f"警告：更新目标哈希表失败：{table_error}")
+            emit(
+                tr("警告：更新目标哈希表失败：{error}").format(
+                    error=table_error
+                )
+            )
         if delete and plan.deletions:
-            emit("因存在失败，本次跳过镜像删除。")
+            emit(tr("因存在失败，本次跳过镜像删除。"))
         if run_dir is not None:
-            emit(f"隔离区保留在：{run_dir}")
-        emit("同步未完全成功；可修正问题后重新运行，续传进度已保留。")
+            emit(tr("隔离区保留在：{run_dir}").format(run_dir=run_dir))
+        emit(
+            tr(
+                "同步未完全成功；可修正问题后重新运行，续传进度已保留。"
+            )
+        )
         return SyncResult(
             exit_code=1,
             transferred=transferred,
-            failed=failures + ([f"哈希表更新：{table_error}"] if table_error else []),
+            failed=failures
+            + (
+                [tr("哈希表更新：{error}").format(error=table_error)]
+                if table_error
+                else []
+            ),
             deleted=0,
         )
 
     if delete and plan.deletions:
         removed_keys, delete_failures, deleted_count, notes = _delete_extras(dst, plan)
         for note in notes:
-            emit(f"说明：{note}")
+            emit(tr("说明：{message}").format(message=note))
         for failure in delete_failures:
-            emit(f"警告：{failure}")
+            emit(tr("警告：{message}").format(message=failure))
         failures.extend(delete_failures)
         if removed_keys:
             try:
@@ -821,23 +1013,34 @@ def _sync_locked(
                 )
             except QfsError as exc:
                 table_error = str(exc)
-                failures.append(f"哈希表更新：{exc}")
-                emit(f"警告：更新目标哈希表失败：{exc}")
+                failures.append(tr("哈希表更新：{error}").format(error=exc))
+                emit(
+                    tr("警告：更新目标哈希表失败：{error}").format(
+                        error=exc
+                    )
+                )
 
     if not failures and table_error is None and run_dir is not None:
         try:
             _purge_tree(run_dir)
         except OSError as exc:
-            failures.append(f"清除隔离区失败：{exc}")
-            emit(f"警告：清除隔离区失败：{exc}")
-            emit(f"隔离区保留在：{run_dir}")
+            failures.append(
+                tr("清除隔离区失败：{exc}").format(exc=exc)
+            )
+            emit(tr("警告：清除隔离区失败：{exc}").format(exc=exc))
+            emit(tr("隔离区保留在：{run_dir}").format(run_dir=run_dir))
     elif run_dir is not None:
-        emit(f"隔离区保留在：{run_dir}")
+        emit(tr("隔离区保留在：{run_dir}").format(run_dir=run_dir))
 
     if failures:
         emit(
-            f"同步结束：传输 {transferred} 个，删除 {deleted_count} 个，"
-            f"存在 {len(failures)} 个问题。"
+            tr(
+                "同步结束：传输 {transferred} 个，删除 {deleted} 个，存在 {count} 个问题。"
+            ).format(
+                transferred=transferred,
+                deleted=deleted_count,
+                count=len(failures),
+            )
         )
         return SyncResult(
             exit_code=1,
@@ -846,8 +1049,13 @@ def _sync_locked(
             deleted=deleted_count,
         )
     emit(
-        f"同步完成：传输 {transferred} 个文件，删除 {deleted_count} 个项目，"
-        f"无变化 {plan.noop_files} 个文件。"
+        tr(
+            "同步完成：传输 {transferred} 个文件，删除 {deleted} 个项目，无变化 {noop} 个文件。"
+        ).format(
+            transferred=transferred,
+            deleted=deleted_count,
+            noop=plan.noop_files,
+        )
     )
     return SyncResult(
         exit_code=0,

@@ -43,6 +43,7 @@ from qfs.fs import (
     fsync_path,
     lstat_entry,
 )
+from qfs.i18n import tr
 from qfs.models import Entry, EntryKind, TransferItem
 
 if TYPE_CHECKING:
@@ -61,7 +62,7 @@ def _checkpoint(
     if control is not None:
         control.checkpoint()
     elif cancel_event is not None and cancel_event.is_set():
-        raise CancelledError("已取消。")
+        raise CancelledError(tr("已取消。"))
 
 
 def _set_progress(
@@ -80,7 +81,9 @@ class PermanentTransferError(TransferError):
 
 def job_key_for(entry: Entry) -> str:
     if entry.digest is None or entry.size is None:
-        raise TransferError(f"传输条目缺少摘要或大小：{entry.rel_path}")
+        raise TransferError(
+            tr("传输条目缺少摘要或大小：{path}").format(path=entry.rel_path)
+        )
     material = (
         "qfs-transfer-v1\0"
         f"{entry.path_key}\0{entry.digest.hex()}\0{entry.size}"
@@ -94,7 +97,7 @@ def _write_all(handle, data: bytes) -> None:
     while total < len(view):
         written = handle.write(view[total:])
         if written is None or written <= 0:
-            raise OSError("写入未取得进展")
+            raise OSError(tr("写入未取得进展"))
         total += written
 
 
@@ -174,7 +177,9 @@ def _remove_qfs_file(path: Path) -> None:
     except FileNotFoundError:
         return
     if _stat_is_reparse(st) or stat.S_ISDIR(st.st_mode):
-        raise PermanentTransferError(f"续传状态路径不是普通文件：{path}")
+        raise PermanentTransferError(
+            tr("续传状态路径不是普通文件：{path}").format(path=path)
+        )
     try:
         os.unlink(raw)
     except FileNotFoundError:
@@ -245,7 +250,9 @@ def _transfer_once(
         or entry.size is None
         or entry.mtime_ns is None
     ):
-        raise PermanentTransferError(f"无效的传输条目：{entry.rel_path}")
+        raise PermanentTransferError(
+            tr("无效的传输条目：{path}").format(path=entry.rel_path)
+        )
 
     try:
         ensure_safe_parents(dst_root, entry.rel_path)
@@ -258,20 +265,28 @@ def _transfer_once(
         parent_st = os.lstat(parent_raw)
     except FileNotFoundError as exc:
         raise PermanentTransferError(
-            f"目标父目录不存在：{target.parent}"
+            tr("目标父目录不存在：{path}").format(path=target.parent)
         ) from exc
     if _stat_is_reparse(parent_st) or not stat.S_ISDIR(parent_st.st_mode):
-        raise PermanentTransferError(f"目标父路径不是真实目录：{target.parent}")
+        raise PermanentTransferError(
+            tr("目标父路径不是真实目录：{path}").format(path=target.parent)
+        )
 
     src_path = fs_join(src_root, entry.rel_path)
     try:
         src_st = os.lstat(api_path(src_path))
     except FileNotFoundError as exc:
-        raise SourceChangedError(f"源文件已不存在：{entry.rel_path}") from exc
+        raise SourceChangedError(
+            tr("源文件已不存在：{path}").format(path=entry.rel_path)
+        ) from exc
     if _stat_is_reparse(src_st) or not stat.S_ISREG(src_st.st_mode):
-        raise SourceChangedError(f"源路径不再是普通文件：{entry.rel_path}")
+        raise SourceChangedError(
+            tr("源路径不再是普通文件：{path}").format(path=entry.rel_path)
+        )
     if src_st.st_size != entry.size:
-        raise SourceChangedError(f"源文件大小已变化：{entry.rel_path}")
+        raise SourceChangedError(
+            tr("源文件大小已变化：{path}").format(path=entry.rel_path)
+        )
 
     partial_dir = ensure_state_subdir(dst_root, "partial")
     job_key = job_key_for(entry)
@@ -310,7 +325,9 @@ def _transfer_once(
             committed = 0
             prefix_committed = 0
             if not allow_restart:
-                raise TransferError(f"续传前缀校验失败：{entry.rel_path}")
+                raise TransferError(
+                    tr("续传前缀校验失败：{path}").format(path=entry.rel_path)
+                )
             return _transfer_once(
                 src_root,
                 dst_root,
@@ -332,7 +349,9 @@ def _transfer_once(
         try:
             src_handle = open(api_path(src_path), "rb", buffering=0)
         except OSError as exc:
-            raise TransferError(f"无法打开源文件：{exc}") from exc
+            raise TransferError(
+                tr("无法打开源文件：{exc}").format(exc=exc)
+            ) from exc
         try:
             src_handle.seek(committed)
             with open(api_path(part_path), "ab" if committed else "wb", buffering=0) as out:
@@ -343,7 +362,9 @@ def _transfer_once(
                     chunk = src_handle.read(min(COPY_CHUNK, remaining))
                     if not chunk:
                         raise SourceChangedError(
-                            f"源文件在读取时缩短：{entry.rel_path}"
+                            tr("源文件在读取时缩短：{path}").format(
+                                path=entry.rel_path
+                            )
                         )
                     if control is not None:
                         control.acquire_rate(len(chunk))
@@ -401,7 +422,9 @@ def _transfer_once(
                 token=token,
             )
         raise SourceChangedError(
-            f"复制后的 BLAKE3 与计划不一致（源内容变化或读写异常）：{entry.rel_path}"
+            tr(
+                "复制后的 BLAKE3 与计划不一致（源内容变化或读写异常）：{path}"
+            ).format(path=entry.rel_path)
         )
 
     _checkpoint(control, cancel_event)
@@ -412,7 +435,9 @@ def _transfer_once(
     try:
         atomic_replace(part_path, target)
     except OSError as exc:
-        raise TransferError(f"无法替换目标文件：{exc}") from exc
+        raise TransferError(
+            tr("无法替换目标文件：{exc}").format(exc=exc)
+        ) from exc
     try:
         _remove_qfs_file(meta_path)
     except (OSError, TransferError):
@@ -465,11 +490,15 @@ def transfer_file(
                 control.sleep(delay)
             elif cancel_event is not None:
                 if cancel_event.wait(delay):
-                    raise CancelledError("已取消。") from exc
+                    raise CancelledError(tr("已取消。")) from exc
             else:
                 time.sleep(delay)
     raise TransferError(
-        f"{item.entry.rel_path}: 重试 {retries} 次后仍失败：{last_error}"
+        tr("{path}: 重试 {retries} 次后仍失败：{error}").format(
+            path=item.entry.rel_path,
+            retries=retries,
+            error=last_error,
+        )
     )
 
 

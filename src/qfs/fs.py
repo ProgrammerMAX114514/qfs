@@ -28,6 +28,7 @@ from pathlib import Path
 
 from qfs.errors import LockError, RootError
 from qfs.exclude import ExcludeRules
+from qfs.i18n import tr
 from qfs.models import Entry, EntryKind
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -57,15 +58,19 @@ def make_path_key(rel_path: str) -> str:
 def validate_rel_path(rel_path: str) -> None:
     """Reject absolute, traversal, or otherwise unsafe relative paths."""
     if not isinstance(rel_path, str) or not rel_path:
-        raise RootError("无效的相对路径：路径为空。")
+        raise RootError(tr("无效的相对路径：路径为空。"))
     if "\x00" in rel_path or rel_path.startswith("/") or rel_path.endswith("/"):
-        raise RootError(f"无效的相对路径：{rel_path!r}")
+        raise RootError(tr("无效的相对路径：{path}").format(path=repr(rel_path)))
     for part in rel_path.split("/"):
         if part in ("", ".", ".."):
-            raise RootError(f"无效的相对路径：{rel_path!r}")
+            raise RootError(tr("无效的相对路径：{path}").format(path=repr(rel_path)))
         if os.name == "nt":
             if "\\" in part or ":" in part:
-                raise RootError(f"Windows 不支持的相对路径：{rel_path!r}")
+                raise RootError(
+                    tr("Windows 不支持的相对路径：{path}").format(
+                        path=repr(rel_path)
+                    )
+                )
 
 
 def fs_join(root: Path, rel_path: str) -> Path:
@@ -96,12 +101,14 @@ def validate_root(raw: str | os.PathLike[str]) -> Path:
     p = Path(os.path.abspath(os.path.expanduser(os.fspath(raw))))
     raw_api = api_path(p)
     if not os.path.lexists(raw_api):
-        raise RootError(f"根目录不存在：{p}")
+        raise RootError(tr("根目录不存在：{path}").format(path=p))
     st = os.lstat(raw_api)
     if _stat_is_reparse(st):
-        raise RootError(f"根目录不能是符号链接、联接或重解析点：{p}")
+        raise RootError(
+            tr("根目录不能是符号链接、联接或重解析点：{path}").format(path=p)
+        )
     if not stat.S_ISDIR(st.st_mode):
-        raise RootError(f"根目录不是目录：{p}")
+        raise RootError(tr("根目录不是目录：{path}").format(path=p))
     return Path(os.path.realpath(p))
 
 
@@ -124,7 +131,9 @@ def paths_overlap(first: Path, second: Path) -> bool:
 
 def ensure_roots_distinct(first: Path, second: Path) -> None:
     if paths_overlap(first, second):
-        raise RootError("源目录和目标目录不能相同、互为父子目录或重叠挂载。")
+        raise RootError(
+            tr("源目录和目标目录不能相同、互为父子目录或重叠挂载。")
+        )
 
 
 def state_dir(root: Path, *, create: bool = False) -> Path:
@@ -134,17 +143,17 @@ def state_dir(root: Path, *, create: bool = False) -> Path:
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-            raise RootError(f"保留路径不是真实目录：{path}")
+            raise RootError(tr("保留路径不是真实目录：{path}").format(path=path))
         return path
     if not create:
-        raise RootError(f"缺少状态目录：{path}")
+        raise RootError(tr("缺少状态目录：{path}").format(path=path))
     try:
         os.makedirs(raw, exist_ok=False)
     except FileExistsError:
         pass
     st = os.lstat(raw)
     if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-        raise RootError(f"保留路径不是真实目录：{path}")
+        raise RootError(tr("保留路径不是真实目录：{path}").format(path=path))
     return path
 
 
@@ -155,12 +164,12 @@ def ensure_state_subdir(root: Path, name: str) -> Path:
     if os.path.lexists(raw):
         st = os.lstat(raw)
         if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-            raise RootError(f"状态子路径不是真实目录：{child}")
+            raise RootError(tr("状态子路径不是真实目录：{path}").format(path=child))
         return child
     os.makedirs(raw, exist_ok=False)
     st = os.lstat(raw)
     if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-        raise RootError(f"状态子路径不是真实目录：{child}")
+        raise RootError(tr("状态子路径不是真实目录：{path}").format(path=child))
     return child
 
 
@@ -209,7 +218,11 @@ class RootLock:
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 except OSError as exc:
                     if exc.errno in (errno.EACCES, errno.EDEADLK, errno.EAGAIN):
-                        raise LockError(f"目录正被其他 qfs 进程使用：{self.root}") from exc
+                        raise LockError(
+                            tr("目录正被其他 qfs 进程使用：{root}").format(
+                                root=self.root
+                            )
+                        ) from exc
                     raise
             else:
                 import fcntl
@@ -218,7 +231,11 @@ class RootLock:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError as exc:
                     if exc.errno in (errno.EACCES, errno.EAGAIN):
-                        raise LockError(f"目录正被其他 qfs 进程使用：{self.root}") from exc
+                        raise LockError(
+                            tr("目录正被其他 qfs 进程使用：{root}").format(
+                                root=self.root
+                            )
+                        ) from exc
                     raise
         except BaseException:
             os.close(fd)
@@ -270,8 +287,12 @@ def _add_entry(entries: dict[str, Entry], entry: Entry, errors: list[str]) -> No
     existing = entries.get(entry.path_key)
     if existing is not None:
         errors.append(
-            "路径键冲突："
-            f"{existing.rel_path!r} 与 {entry.rel_path!r} 在当前文件系统上指向同一路径。"
+            tr(
+                "路径键冲突：{first} 与 {second} 在当前文件系统上指向同一路径。"
+            ).format(
+                first=repr(existing.rel_path),
+                second=repr(entry.rel_path),
+            )
         )
         return
     entries[entry.path_key] = entry
@@ -291,16 +312,26 @@ def _ensure_parent_dirs(
         if key in entries:
             if entries[key].kind is not EntryKind.DIR:
                 ok = False
-                errors.append(f"包含项需要目录但已记录为非目录：{parent_rel}")
+                errors.append(
+                    tr("包含项需要目录但已记录为非目录：{path}").format(
+                        path=parent_rel
+                    )
+                )
                 break
             continue
         try:
             st = os.lstat(api_path(fs_join(root, parent_rel)))
         except OSError as exc:
-            errors.append(f"{parent_rel}: 无法读取父目录：{exc}")
+            errors.append(
+                tr("{path}: 无法读取父目录：{exc}").format(
+                    path=parent_rel, exc=exc
+                )
+            )
             return False
         if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-            errors.append(f"{parent_rel}: 父路径不是真实目录")
+            errors.append(
+                tr("{path}: 父路径不是真实目录").format(path=parent_rel)
+            )
             return False
         entries[key] = Entry(
             rel_path=parent_rel,
@@ -338,7 +369,11 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                     try:
                         st = child.stat(follow_symlinks=False)
                     except OSError as exc:
-                        result.errors.append(f"{rel}: 无法读取元数据：{exc}")
+                        result.errors.append(
+                            tr("{path}: 无法读取元数据：{exc}").format(
+                                path=rel, exc=exc
+                            )
+                        )
                         continue
                     special = _entry_is_reparse(child, st)
                     raw_is_dir = stat.S_ISDIR(st.st_mode)
@@ -359,7 +394,9 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                             result.errors,
                         )
                         result.warnings.append(
-                            f"跳过符号链接/联接/特殊项（不跟随）：{rel}"
+                            tr(
+                                "跳过符号链接/联接/特殊项（不跟随）：{path}"
+                            ).format(path=rel)
                         )
                         continue
                     excluded = rules.is_excluded(rel, raw_is_dir)
@@ -406,7 +443,11 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                     )
         except OSError as exc:
             label = directory_rel or "."
-            result.errors.append(f"{label}: 无法枚举目录：{exc}")
+            result.errors.append(
+                tr("{label}: 无法枚举目录：{exc}").format(
+                    label=label, exc=exc
+                )
+            )
     return result
 
 
@@ -422,7 +463,9 @@ def ensure_safe_parents(root: Path, rel_path: str) -> None:
             return
         st = os.lstat(raw)
         if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-            raise RootError(f"目标父路径不是真实目录：{current}")
+            raise RootError(
+                tr("目标父路径不是真实目录：{path}").format(path=current)
+            )
 
 
 def lstat_entry(root: Path, rel_path: str) -> os.stat_result | None:

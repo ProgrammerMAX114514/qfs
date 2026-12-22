@@ -23,6 +23,8 @@ import sys
 from enum import StrEnum
 from typing import TextIO
 
+from qfs.i18n import tr
+
 
 class ColorMode(StrEnum):
     AUTO = "auto"
@@ -50,7 +52,7 @@ _ROLE_STYLES: dict[str, tuple[tuple[int, int, int], bool, int, str]] = {
 }
 
 _STAGE_RE = re.compile(r"^(\[\d+/\d+\])(.*)$")
-_LABEL_RE = re.compile(r"^(\s*(?:- )?[^：\n]{1,16})：(.*)$")
+_LABEL_RE = re.compile(r"^(\s*(?:- )?[^：:\n]{1,40})([：:])(.*)$")
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -156,39 +158,45 @@ def _colorize_line(palette: Palette, line: str) -> str:
         return palette.paint(stage.group(1), "accent") + palette.paint(
             stage.group(2), "title"
         )
-    if stripped.startswith("错误："):
+    if stripped.startswith(tr("错误：")):
         return palette.paint(line, "error")
-    if stripped.startswith("警告："):
+    if stripped.startswith(tr("警告：")):
         return palette.paint(line, "warning")
-    if stripped.startswith("同步完成："):
+    if stripped.startswith(tr("同步完成：")):
         return palette.paint(line, "success")
-    if stripped.startswith("完成："):
+    if stripped.startswith(tr("完成：")):
         return palette.paint(line, "success")
-    if stripped.startswith("同步计划："):
+    if stripped.startswith(tr("同步计划：")):
         return palette.paint(line, "title")
-    if stripped.startswith("同步结束：") and "问题" in stripped:
+    if stripped.startswith(tr("同步结束：")) and tr("问题") in stripped:
         return palette.paint(line, "warning")
-    if stripped.startswith("同步未完全成功"):
+    if stripped.startswith(tr("同步未完全成功")):
         return palette.paint(line, "warning")
-    if stripped.startswith("干跑结束"):
+    if stripped.startswith(tr("干跑结束")):
         return palette.paint(line, "accent")
-    if stripped.startswith("输入 y 确认"):
+    if stripped.startswith(tr("输入 y 确认")):
         return palette.paint(line, "warning")
-    if stripped.startswith("提示："):
+    if stripped.startswith(tr("提示：")):
         return palette.paint(line, "dim")
-    if stripped.startswith("隔离区保留在") or stripped.startswith("因存在失败"):
+    if stripped.startswith(tr("隔离区保留在")) or stripped.startswith(
+        tr("因存在失败")
+    ):
         return palette.paint(line, "warning")
-    if stripped.startswith("说明："):
+    if stripped.startswith(tr("说明：")):
         return palette.paint(line, "dim")
-    if stripped.startswith("- 删除") or stripped.startswith("- 隔离"):
+    if stripped.startswith(tr("- 删除")) or stripped.startswith(tr("- 隔离")):
         return palette.paint(line, "warning")
-    if stripped.startswith("- ") and "（src=" in stripped and "dst=" in stripped:
+    if stripped.startswith("- ") and "src=" in stripped and "dst=" in stripped:
         return palette.paint(line, "warning")
     match = _LABEL_RE.match(line)
     if match:
-        label, rest = match.group(1), match.group(2)
-        return palette.paint(label, "accent") + "：" + rest
-    if stripped.startswith("正在建立") or stripped.startswith("正在"):
+        label, separator, rest = match.group(1), match.group(2), match.group(3)
+        return (
+            palette.paint(label, "accent")
+            + separator
+            + rest
+        )
+    if stripped.startswith(tr("正在建立")) or stripped.startswith(tr("正在")):
         return palette.paint(line, "accent")
     return line
 

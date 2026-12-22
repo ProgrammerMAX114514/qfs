@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from qfs.errors import PlanError
+from qfs.i18n import tr
 from qfs.models import (
     Conflict,
     Entry,
@@ -30,12 +31,14 @@ from qfs.models import (
 
 def validate_snapshot_pair(src: HashSnapshot, dst: HashSnapshot) -> None:
     if src.role is not Role.SRC:
-        raise PlanError("规划时第一张表必须是 src 角色。")
+        raise PlanError(tr("规划时第一张表必须是 src 角色。"))
     if dst.role is not Role.DST:
-        raise PlanError("规划时第二张表必须是 dst 角色。")
+        raise PlanError(tr("规划时第二张表必须是 dst 角色。"))
     if src.rules_json != dst.rules_json or src.rules_sha256 != dst.rules_sha256:
         raise PlanError(
-            "两端哈希表的排除规则不一致；请用相同的 --exclude 参数重新执行 qfs hash。"
+            tr(
+                "两端哈希表的排除规则不一致；请用相同的 --exclude 参数重新执行 qfs hash。"
+            )
         )
 
 
@@ -141,7 +144,8 @@ def deletion_inside_obstacle(key: str, obstacle_key: str) -> bool:
 
 
 def format_conflict(conflict: Conflict) -> str:
-    return (
-        f"{conflict.rel_path}（src={conflict.src_kind.value}，"
-        f"dst={conflict.dst_kind.value}）"
+    return tr("{path}（src={src}，dst={dst}）").format(
+        path=conflict.rel_path,
+        src=conflict.src_kind.value,
+        dst=conflict.dst_kind.value,
     )
