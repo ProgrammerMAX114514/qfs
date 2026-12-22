@@ -21,19 +21,19 @@ import pytest
 from tests.session_support import (
     TEST_DIR_ENV,
     TEST_DIR_ENV_ALIAS,
-    TestDirError,
+    SessionDirError,
     choose_test_root,
     cleanup_test_root,
 )
 
 
 def test_test_root_requires_env_or_manual_value(tmp_path) -> None:
-    with pytest.raises(TestDirError) as excinfo:
+    with pytest.raises(SessionDirError) as excinfo:
         choose_test_root(None, {}, cwd=tmp_path)
     message = str(excinfo.value)
     assert TEST_DIR_ENV in message
     assert "--basetemp" in message
-    with pytest.raises(TestDirError):
+    with pytest.raises(SessionDirError):
         choose_test_root("   ", {}, cwd=tmp_path)
 
 
@@ -74,18 +74,18 @@ def test_test_root_rejects_dangerous_or_foreign_locations(tmp_path) -> None:
     home.mkdir()
 
     for target in (cwd, tmp_path, home, Path(tmp_path.anchor)):
-        with pytest.raises(TestDirError):
+        with pytest.raises(SessionDirError):
             choose_test_root(str(target), {}, cwd=cwd, home=home)
 
     file_path = tmp_path / "not_dir.txt"
     file_path.write_text("x", encoding="utf-8")
-    with pytest.raises(TestDirError):
+    with pytest.raises(SessionDirError):
         choose_test_root(str(file_path), {}, cwd=cwd, home=home)
 
     foreign = tmp_path / "foreign"
     foreign.mkdir()
     (foreign / "important.txt").write_text("keep", encoding="utf-8")
-    with pytest.raises(TestDirError):
+    with pytest.raises(SessionDirError):
         choose_test_root(str(foreign), {}, cwd=cwd, home=home)
 
     old_test_dir = tmp_path / "old-tests"

@@ -21,7 +21,7 @@ import pytest
 
 from qfs.i18n import Language, current_language, set_language
 from tests.session_support import (
-    TestDirError,
+    SessionDirError,
     choose_test_root,
     cleanup_test_root,
 )
@@ -36,7 +36,7 @@ def pytest_configure(config: pytest.Config) -> None:
     raw_basetemp = config.getoption("basetemp")
     try:
         root = choose_test_root(raw_basetemp, os.environ)
-    except TestDirError as exc:
+    except SessionDirError as exc:
         raise pytest.UsageError(str(exc)) from None
     root.mkdir(parents=True, exist_ok=True)
     config.option.basetemp = str(root)

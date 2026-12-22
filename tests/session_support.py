@@ -24,7 +24,7 @@ TEST_DIR_ENV = "QFS_TEST_DIR"
 TEST_DIR_ENV_ALIAS = "QFS_TEST_TMP"
 
 
-class TestDirError(ValueError):
+class SessionDirError(ValueError):
     """Test directory selection or safety validation failed."""
 
 
@@ -42,22 +42,22 @@ def _validate_test_root(
 ) -> Path:
     resolved = path.resolve(strict=False)
     if resolved.parent == resolved:
-        raise TestDirError(f"测试目录不能是磁盘根目录：{resolved}")
+        raise SessionDirError(f"测试目录不能是磁盘根目录：{resolved}")
     if resolved == home or resolved in home.parents:
-        raise TestDirError(f"测试目录不能是用户主目录或其上级目录：{resolved}")
+        raise SessionDirError(f"测试目录不能是用户主目录或其上级目录：{resolved}")
     if resolved == cwd or resolved in cwd.parents:
-        raise TestDirError(f"测试目录不能是当前工作目录或其上级目录：{resolved}")
+        raise SessionDirError(f"测试目录不能是当前工作目录或其上级目录：{resolved}")
     if resolved.exists():
         st = os.lstat(resolved)
         if _is_reparse(st):
-            raise TestDirError(f"测试目录不能是符号链接、联接或重解析点：{resolved}")
+            raise SessionDirError(f"测试目录不能是符号链接、联接或重解析点：{resolved}")
         if not stat.S_ISDIR(st.st_mode):
-            raise TestDirError(f"测试目录路径不是目录：{resolved}")
+            raise SessionDirError(f"测试目录路径不是目录：{resolved}")
         entries = list(resolved.iterdir())
         for entry in entries:
             if entry.name.startswith("test_"):
                 continue
-            raise TestDirError(
+            raise SessionDirError(
                 "测试目录已存在且包含非测试文件或目录（"
                 f"{entry.name}）；为避免误删，请指定空目录、新的专用目录，"
                 f"或只包含 test_* 项目的旧测试目录：{resolved}"
@@ -83,7 +83,7 @@ def choose_test_root(
                 raw = value.strip()
                 break
     if raw is None:
-        raise TestDirError(
+        raise SessionDirError(
             "未指定测试目录：请设置环境变量 "
             f"{TEST_DIR_ENV}（或 {TEST_DIR_ENV_ALIAS}），"
             "或通过 --basetemp=目录 手动指定。测试已终止。"
