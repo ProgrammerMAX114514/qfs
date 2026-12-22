@@ -272,6 +272,31 @@ def render_pager_frame(model: PagerModel, width: int) -> Text:
     return frame
 
 
+def _decode_escape_buffer(data: bytes) -> tuple[str | None, int, bool]:
+    """Decode a leading escape sequence.
+
+    Returns ``(token, consumed, needs_more)``. When ``needs_more`` is true the
+    buffer is a prefix of a known sequence (or a lone ESC).
+    """
+    if not data:
+        return None, 0, True
+    for token, key in _POSIX_SEQUENCES.items():
+        if data.startswith(token):
+            return key, len(token), False
+    if any(token.startswith(data) for token in _POSIX_SEQUENCES):
+        return None, 0, True
+    if data == b"\x1b":
+        return None, 0, True
+    if len(data) >= 2 and data[1:2] in (b"[", b"O"):
+        for index in range(2, len(data)):
+            if 0x40 <= data[index] <= 0x7E:
+                return "ignore", index + 1, False
+        if len(data) < 16:
+            return None, 0, True
+        return "ignore", 2, False
+    return "ignore", 1, False
+
+
 def _map_plain_key(char: str) -> str:
     if char == "\x03":
         return "ctrl_c"
@@ -330,17 +355,44 @@ class _KeyReader:
             if msvcrt.kbhit():
                 char = msvcrt.getwch()
                 if char in ("\x00", "\xe0"):
-                    if not msvcrt.kbhit():
-                        continue
+                    # The scan code follows the prefix immediately; blocking
+                    # here avoids dropping the prefix and treating the scan
+                    # code (e.g. "Q" for PageDown) as a plain letter key.
                     code = msvcrt.getwch()
-                    token = _WINDOWS_KEYS.get(code)
+                    token = _WINDOWS_KEYS.get(code.upper())
                     if token is not None:
                         return token
                     continue
+                if char == "\x1b":
+                    return self._read_windows_escape(msvcrt)
                 return _map_plain_key(char)
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.02)
+
+    @staticmethod
+    def _read_windows_escape(msvcrt) -> str:
+        data = b"\x1b"
+        deadline = time.monotonic() + 0.03
+        while True:
+            token, _consumed, needs_more = _decode_escape_buffer(data)
+            if not needs_more:
+                return token or "ignore"
+            if time.monotonic() >= deadline:
+                return "esc" if data == b"\x1b" else "ignore"
+            if msvcrt.kbhit():
+                char = msvcrt.getwch()
+                if char in ("\x00", "\xe0"):
+                    # Not a VT escape sequence; consume its scan code.
+                    if msvcrt.kbhit():
+                        msvcrt.getwch()
+                    return "esc" if data == b"\x1b" else "ignore"
+                try:
+                    data += char.encode("latin1", errors="ignore")
+                except Exception:
+                    return "ignore"
+                continue
+            time.sleep(0.003)
 
     def _read_posix(self, timeout: float) -> str | None:
         fd = self._fd
@@ -386,25 +438,11 @@ class _KeyReader:
             char = data[0:1].decode("ascii", errors="ignore") or ""
             self._pending = data[1:]
             return _map_plain_key(char) if char else "ignore"
-        for token, key in _POSIX_SEQUENCES.items():
-            if data.startswith(token):
-                self._pending = data[len(token) :]
-                return key
-        if data == b"\x1b":
+        token, consumed, needs_more = _decode_escape_buffer(data)
+        if needs_more:
             return "partial"
-        if any(token.startswith(data) for token in _POSIX_SEQUENCES):
-            return "partial"
-        if len(data) >= 2 and data[1:2] in (b"[", b"O"):
-            for index in range(2, len(data)):
-                if 0x40 <= data[index] <= 0x7E:
-                    self._pending = data[index + 1 :]
-                    return "ignore"
-            if len(data) < 16:
-                return "partial"
-            self._pending = data[2:]
-            return "ignore"
-        self._pending = data[1:]
-        return "ignore"
+        self._pending = data[consumed:]
+        return token or "ignore"
 
 
 def _handle_key(model: PagerModel, key: str) -> bool:

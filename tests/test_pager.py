@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import io
 
+import pytest
 from rich.cells import cell_len
 from rich.text import Text
 
+from qfs import pager as pager_module
 from qfs.cli import build_parser
 from qfs.output import ColorMode, Console
 from qfs.pager import (
     PagerModel,
+    _decode_escape_buffer,
     _handle_key,
     _wrap_lines,
     render_pager_frame,
@@ -115,6 +118,18 @@ def test_pager_frame_layout_hints_and_help_overlay() -> None:
     assert model.show_help is False
 
 
+def test_escape_sequence_decoding_for_vt_keys() -> None:
+    assert _decode_escape_buffer(b"\x1b[6~") == ("page_down", 4, False)
+    assert _decode_escape_buffer(b"\x1b[5~") == ("page_up", 4, False)
+    assert _decode_escape_buffer(b"\x1b[A") == ("up", 3, False)
+    assert _decode_escape_buffer(b"\x1b[B") == ("down", 3, False)
+    assert _decode_escape_buffer(b"\x1b[H") == ("home", 3, False)
+    assert _decode_escape_buffer(b"\x1b[F") == ("end", 3, False)
+    assert _decode_escape_buffer(b"\x1b[") == (None, 0, True)
+    assert _decode_escape_buffer(b"\x1b") == (None, 0, True)
+    assert _decode_escape_buffer(b"\x1b[3~") == ("ignore", 4, False)
+
+
 def test_pager_key_dispatch_and_quit() -> None:
     lines = [Text(f"L{index}") for index in range(20)]
     model = PagerModel(lines, list(range(20)), height=5)
@@ -132,6 +147,29 @@ def test_pager_key_dispatch_and_quit() -> None:
     assert model.show_help is False
     assert _handle_key(model, "q") is False
     assert _handle_key(model, "ctrl_c") is False
+
+    bottom = PagerModel(lines, list(range(20)), height=5)
+    bottom.to_bottom()
+    assert _handle_key(bottom, "page_down") is True
+    assert bottom.top == bottom.max_top
+    assert _handle_key(bottom, "page_down") is True
+    assert bottom.top == bottom.max_top
+
+
+def test_windows_scan_code_mapping_consumes_prefix(monkeypatch) -> None:
+    msvcrt = pytest.importorskip("msvcrt")
+    for prefix in ("\xe0", "\x00"):
+        keys = iter([prefix, "Q"])
+        monkeypatch.setattr(msvcrt, "kbhit", lambda: True)
+        monkeypatch.setattr(msvcrt, "getwch", lambda: next(keys))
+        reader = object.__new__(pager_module._KeyReader)
+        assert reader._read_windows(0.0) == "page_down"
+
+    keys = iter(["Q"])
+    monkeypatch.setattr(msvcrt, "kbhit", lambda: True)
+    monkeypatch.setattr(msvcrt, "getwch", lambda: next(keys))
+    reader = object.__new__(pager_module._KeyReader)
+    assert reader._read_windows(0.0) == "q"
 
 
 def test_pager_direct_output_when_not_tty() -> None:
