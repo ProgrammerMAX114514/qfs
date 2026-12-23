@@ -1,0 +1,309 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import asyncio
+import io
+from datetime import datetime
+
+from textual.widgets import Select
+
+from qfs.i18n import Language, current_language, set_language
+from qfs.output import ColorMode, Console
+from qfs.exclude import ExcludeRules
+from qfs.sync import SyncOptions, execute_prepared, prepare_sync
+from qfs.wizard import (
+    ConfigScreen,
+    HomeScreen,
+    LanguageScreen,
+    NewSessionScreen,
+    SessionListScreen,
+    WizardApp,
+    run_wizard,
+    terminal_requirement_message,
+    terminal_size_ok,
+)
+from qfs.wizard_state import (
+    MODE_ADVANCED,
+    MODE_SIMPLE,
+    PHASE_CONFIG,
+    PHASE_PREVIEW,
+    STATUS_COMPLETED,
+    STATUS_IN_PROGRESS,
+    Session,
+    SessionOptions,
+    SessionStore,
+    filter_and_sort_sessions,
+    status_category,
+    validate_session_name,
+)
+
+
+from tests.helpers import write_file
+
+
+def test_prepare_sync_and_execute_prepared_with_observer(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "nested/a.txt", b"new-content", mtime_ns=1_600_000_000_000_000_000)
+    write_file(dst, "nested/a.txt", b"old-content")
+    write_file(dst, "extra.txt", b"extra")
+    prepared = prepare_sync(
+        src,
+        dst,
+        ExcludeRules(()),
+        SyncOptions(delete=True, yes=True),
+        emit=lambda _line: None,
+    )
+    assert prepared.validation_error is None
+    assert prepared.plan.noop_files == 0
+    controls = []
+    lines: list[str] = []
+    result = execute_prepared(
+        prepared,
+        emit=lines.append,
+        transfer_observer=lambda control, plan: controls.append((control, plan)),
+    )
+    assert result.exit_code == 0
+    assert result.transferred == 1
+    assert result.deleted == 1
+    assert (dst / "nested" / "a.txt").read_bytes() == b"new-content"
+    assert not (dst / "extra.txt").exists()
+    assert len(controls) == 1
+    assert controls[0][0].snapshot().total_bytes > 0
+    assert any("同步完成" in line for line in lines)
+
+
+def _store(tmp_path) -> SessionStore:
+    return SessionStore(tmp_path / "state")
+
+
+def test_session_store_create_save_reload_and_delete(tmp_path) -> None:
+    store = _store(tmp_path)
+    session = store.create()
+    assert session.name.startswith("session-")
+    assert session.mode == MODE_SIMPLE
+    assert session.status == STATUS_IN_PROGRESS
+    assert session.phase == PHASE_CONFIG
+    session.options.src = str(tmp_path / "src")
+    session.options.dst = str(tmp_path / "dst")
+    session.options.delete = True
+    session.options.jobs = 3
+    session.options.excludes = ["*.tmp", "!keep.tmp"]
+    session.mode = MODE_ADVANCED
+    session.phase = PHASE_PREVIEW
+    store.save(session)
+
+    loaded = store.get(session.id)
+    assert loaded is not None
+    assert loaded.name == session.name
+    assert loaded.options.src == str(tmp_path / "src")
+    assert loaded.options.dst == str(tmp_path / "dst")
+    assert loaded.options.delete is True
+    assert loaded.options.jobs == 3
+    assert loaded.options.excludes == ["*.tmp", "!keep.tmp"]
+    assert loaded.mode == MODE_ADVANCED
+    assert loaded.phase == PHASE_PREVIEW
+
+    assert store.find_by_name(session.name).id == session.id
+    store.delete(session.id)
+    assert store.get(session.id) is None
+    assert store.list_sessions() == []
+
+
+def test_session_names_validation_and_default_uniqueness(tmp_path) -> None:
+    store = _store(tmp_path)
+    first = store.create()
+    assert validate_session_name("", existing=[first]) is not None
+    assert validate_session_name("x" * 81, existing=[first]) is not None
+    assert validate_session_name("bad/name", existing=[first]) is not None
+    assert validate_session_name("bad:name", existing=[first]) is not None
+    assert validate_session_name(first.name, existing=[first]) is not None
+    assert validate_session_name(first.name, existing=[first], exclude_id=first.id) is None
+    second = store.create(name="自定义会话")
+    assert second.name == "自定义会话"
+    assert store.find_by_name("自定义会话").id == second.id
+    assert validate_session_name("自定义会话", existing=store.list_sessions()) is not None
+
+
+def test_options_effective_simple_ignores_advanced_and_advanced_uses_all() -> None:
+    opts = SessionOptions(
+        src="S",
+        dst="D",
+        excludes=["*.tmp"],
+        delete=True,
+        force=True,
+        rehash=True,
+        no_resume=True,
+        jobs=4,
+        retries=7,
+        dry_run=True,
+        yes=True,
+    )
+    simple = opts.effective(MODE_SIMPLE)
+    assert simple.src == "S" and simple.dst == "D"
+    assert simple.delete is False
+    assert simple.force is False
+    assert simple.excludes == []
+    assert simple.jobs is None
+    assert simple.retries == 3
+    simple_sync = opts.to_sync_options(MODE_SIMPLE)
+    assert simple_sync.delete is False
+    assert simple_sync.resume is True
+    assert simple_sync.retries == 3
+    advanced = opts.effective(MODE_ADVANCED)
+    assert advanced.delete is True
+    assert advanced.force is True
+    assert advanced.rehash is True
+    assert advanced.no_resume is True
+    assert advanced.jobs == 4
+    assert advanced.retries == 7
+    assert advanced.dry_run is True
+    assert advanced.yes is True
+    advanced_sync = opts.to_sync_options(MODE_ADVANCED)
+    assert advanced_sync.resume is False
+    assert advanced_sync.jobs == 4
+    assert advanced_sync.retries == 7
+
+
+def test_session_search_filter_sort_and_status_categories(tmp_path) -> None:
+    store = _store(tmp_path)
+    done = store.create(name="alpha-backup")
+    done.status = STATUS_COMPLETED
+    done.options.src = r"R:\photos"
+    done.options.dst = r"R:\archive"
+    done.created_at = "2026-12-22T10:00:00+08:00"
+    done.updated_at = "2026-12-22T11:00:00+08:00"
+    failed = store.create(name="beta-sync")
+    failed.status = "failed"
+    failed.options.src = r"R:\music"
+    failed.updated_at = "2026-12-22T12:00:00+08:00"
+    active = store.create(name="gamma-work")
+    active.options.src = r"R:\docs"
+    active.updated_at = "2026-12-22T09:00:00+08:00"
+
+    sessions = store.list_sessions()
+    assert status_category(done) == "completed"
+    assert status_category(failed) == "failed"
+    assert status_category(active) == "unfinished"
+
+    by_time = filter_and_sort_sessions(sessions, sort_by="updated", reverse=True)
+    assert [s.name for s in by_time] == [
+        "beta-sync",
+        "alpha-backup",
+        "gamma-work",
+    ]
+    filtered = filter_and_sort_sessions(sessions, status_filter="unfinished")
+    assert [s.name for s in filtered] == ["gamma-work"]
+    completed = filter_and_sort_sessions(sessions, status_filter="completed")
+    assert [s.name for s in completed] == ["alpha-backup"]
+    failed_only = filter_and_sort_sessions(sessions, status_filter="failed")
+    assert [s.name for s in failed_only] == ["beta-sync"]
+    searched = filter_and_sort_sessions(sessions, query="PHOTOS")
+    assert [s.name for s in searched] == ["alpha-backup"]
+    searched_path = filter_and_sort_sessions(sessions, query="music")
+    assert [s.name for s in searched_path] == ["beta-sync"]
+    sorted_names = filter_and_sort_sessions(
+        sessions, sort_by="name", reverse=False
+    )
+    assert [s.name for s in sorted_names] == [
+        "alpha-backup",
+        "beta-sync",
+        "gamma-work",
+    ]
+
+
+def test_default_name_timestamp_and_snapshot_roundtrip(tmp_path) -> None:
+    from qfs.wizard_state import default_session_name
+
+    assert default_session_name(datetime(2026, 12, 23, 8, 9, 10)) == (
+        "session-20261223-080910"
+    )
+    session = Session(
+        id="abc123",
+        name="demo",
+        mode=MODE_ADVANCED,
+        status=STATUS_COMPLETED,
+        phase="done",
+        options=SessionOptions(src="R:\\s", dst="R:\\d", excludes=["*.log"]),
+        summary={"transferred": 2, "deleted": 1, "failed": []},
+    )
+    restored = Session.from_dict(session.to_dict())
+    assert restored == session
+
+
+def test_terminal_size_requirement_and_non_tty_abort() -> None:
+    assert terminal_size_ok(100, 30) is True
+    assert terminal_size_ok(120, 40) is True
+    assert terminal_size_ok(99, 30) is False
+    assert terminal_size_ok(100, 29) is False
+    set_language(Language.ZH_CN)
+    message = terminal_requirement_message(80, 24)
+    assert "100×30" in message
+    assert "80×24" in message
+
+    out = io.StringIO()
+    err = io.StringIO()
+    console = Console(
+        out=out,
+        err=err,
+        inp=io.StringIO(),
+        color_mode=ColorMode.NEVER,
+    )
+    assert run_wizard(console=console) == 2
+    assert "交互式终端" in err.getvalue()
+
+
+def test_wizard_textual_smoke_language_home_list_new_and_config(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("QFS_WIZARD_STATE_DIR", str(tmp_path / "state"))
+
+    async def wait_for(app: WizardApp, screen_type: type, pilot) -> None:
+        for _ in range(30):
+            if isinstance(app.screen, screen_type):
+                return
+            await pilot.pause()
+        raise AssertionError(
+            f"expected {screen_type.__name__}, got {type(app.screen).__name__}"
+        )
+
+    async def scenario() -> None:
+        store = _store(tmp_path)
+        app = WizardApp(store=store)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await wait_for(app, LanguageScreen, pilot)
+            await pilot.click("#lang-en_us")
+            await wait_for(app, HomeScreen, pilot)
+            assert current_language() is Language.EN_US
+            await pilot.click("#home-manage")
+            await wait_for(app, SessionListScreen, pilot)
+            await pilot.click("#session-back")
+            await wait_for(app, HomeScreen, pilot)
+            await pilot.click("#home-new")
+            await wait_for(app, NewSessionScreen, pilot)
+            await pilot.click("#new-create")
+            await wait_for(app, ConfigScreen, pilot)
+            assert app.current_session is not None
+            assert app.current_session.mode == MODE_SIMPLE
+            mode_select = app.screen.query_one("#cfg-mode", Select)
+            assert mode_select.value == MODE_SIMPLE
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)

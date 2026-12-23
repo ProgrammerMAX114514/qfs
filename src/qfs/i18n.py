@@ -1656,6 +1656,514 @@ def _load_catalog() -> None:
         tw="參數 {name}：{message}",
         hk="參數 {name}：{message}",
     )
+
+    # ---- wizard --------------------------------------------------------
+    _register(
+        "--resume 与 --new 不能同时使用。",
+        en="--resume and --new cannot be used together.",
+        tw="--resume 與 --new 不能同時使用。",
+        hk="--resume 與 --new 不能同時使用。",
+    )
+    _register("qfs 同步向导", en="qfs Sync Wizard", tw="qfs 同步精靈", hk="qfs 同步精靈")
+    _register("qfs 向导", en="qfs Wizard", tw="qfs 精靈", hk="qfs 精靈")
+    _register(
+        "交互式向导模式，逐步完成同步",
+        en="Interactive wizard that guides you through sync step by step",
+        tw="互動式精靈模式，逐步完成同步",
+        hk="互動式精靈模式，逐步完成同步",
+    )
+    _register(
+        "交互式同步向导",
+        en="Interactive Sync Wizard",
+        tw="互動式同步精靈",
+        hk="互動式同步精靈",
+    )
+    _register(
+        "通过 Textual 交互界面逐步完成路径设置、计划预览与同步；支持多会话保存、暂停退出与恢复。",
+        en="Step through path setup, plan preview, and sync in a Textual interface; supports multiple saved sessions, pause/exit, and resume.",
+        tw="透過 Textual 互動介面逐步完成路徑設定、計畫預覽與同步；支援多會話儲存、暫停退出與恢復。",
+        hk="透過 Textual 互動介面逐步完成路徑設定、計劃預覽與同步；支援多會話儲存、暫停退出與恢復。",
+    )
+    _register(
+        "恢复会话：省略名称时恢复最近未完成的会话",
+        en="Resume a session; omit the name to resume the most recent unfinished session",
+        tw="恢復會話：省略名稱時恢復最近未完成的會話",
+        hk="恢復會話：省略名稱時恢復最近未完成的會話",
+    )
+    _register(
+        "忽略未完成会话，直接新建向导会话",
+        en="Ignore unfinished sessions and start a new wizard session",
+        tw="忽略未完成的會話，直接新建精靈會話",
+        hk="忽略未完成的會話，直接新建精靈會話",
+    )
+    _register(
+        "是否进入向导模式？[y/N] ",
+        en="Enter wizard mode? [y/N] ",
+        tw="是否進入精靈模式？[y/N] ",
+        hk="是否進入精靈模式？[y/N] ",
+    )
+    _register(
+        "向导模式需要交互式终端（标准输入和输出均为 TTY）。",
+        en="Wizard mode requires an interactive terminal (both stdin and stdout must be TTYs).",
+        tw="精靈模式需要互動式終端機（標準輸入與輸出均為 TTY）。",
+        hk="精靈模式需要互動式終端機（標準輸入與輸出均為 TTY）。",
+    )
+    _register(
+        "终端尺寸过小：向导需要至少 {min_cols}×{min_rows}（宽×高），当前为 {cols}×{rows}。请放大终端后重试。",
+        en="Terminal is too small: the wizard requires at least {min_cols}×{min_rows} (columns×rows); current size is {cols}×{rows}. Enlarge the terminal and try again.",
+        tw="終端機尺寸過小：精靈需要至少 {min_cols}×{min_rows}（寬×高），目前為 {cols}×{rows}。請放大終端機後重試。",
+        hk="終端機尺寸過小：精靈需要至少 {min_cols}×{min_rows}（寬×高），目前為 {cols}×{rows}。請放大終端機後重試。",
+    )
+    _register(
+        "终端尺寸过小",
+        en="Terminal is too small",
+        tw="終端機尺寸過小",
+        hk="終端機尺寸過小",
+    )
+    _register(
+        "请在放大终端后继续；向导会自动恢复当前页面。会话已静默保存，也可按 Ctrl+E 暂停并退出。",
+        en="Continue after enlarging the terminal; the wizard will restore the current page automatically. The session has been saved; Ctrl+E pauses and exits.",
+        tw="請在放大終端機後繼續；精靈會自動恢復目前頁面。會話已靜默儲存，也可按 Ctrl+E 暫停並退出。",
+        hk="請在放大終端機後繼續；精靈會自動恢復目前頁面。會話已靜默儲存，也可按 Ctrl+E 暫停並退出。",
+    )
+    _register(
+        "选择界面语言",
+        en="Choose interface language",
+        tw="選擇介面語言",
+        hk="選擇介面語言",
+    )
+    _register(
+        "本次向导将使用所选语言；默认选中自动检测到的语言。",
+        en="This wizard run uses the chosen language; the auto-detected language is selected by default.",
+        tw="本次精靈將使用所選語言；預設選取自動偵測到的語言。",
+        hk="本次精靈將使用所選語言；預設選取自動偵測到的語言。",
+    )
+    _register(
+        "当前自动检测：{language}",
+        en="Auto-detected: {language}",
+        tw="目前自動偵測：{language}",
+        hk="目前自動偵測：{language}",
+    )
+    _register(
+        "提示：按 Enter 确认当前聚焦的语言，按 Esc 退出向导。",
+        en="Tip: press Enter to confirm the focused language, Esc to exit the wizard.",
+        tw="提示：按 Enter 確認目前聚焦的語言，按 Esc 退出精靈。",
+        hk="提示：按 Enter 確認目前聚焦的語言，按 Esc 退出精靈。",
+    )
+    _register(
+        "qfs 同步向导",
+        en="qfs Sync Wizard",
+        tw="qfs 同步精靈",
+        hk="qfs 同步精靈",
+    )
+    _register(
+        "通过交互界面完成路径设置、预览与同步。",
+        en="Set up paths, preview, and sync through an interactive interface.",
+        tw="透過互動介面完成路徑設定、預覽與同步。",
+        hk="透過互動介面完成路徑設定、預覽與同步。",
+    )
+    _register("退出", en="Exit", tw="結束", hk="結束")
+    _register("退出向导", en="Exit wizard", tw="結束精靈", hk="結束精靈")
+    _register(
+        "发现未完成的会话",
+        en="Unfinished session found",
+        tw="發現未完成的會話",
+        hk="發現未完成的會話",
+    )
+    _register(
+        "是否恢复上次会话？",
+        en="Resume the last session?",
+        tw="是否恢復上次會話？",
+        hk="是否恢復上次會話？",
+    )
+    _register("恢复上次会话", en="Resume last session", tw="恢復上次會話", hk="恢復上次會話")
+    _register("新建会话", en="New session", tw="新建會話", hk="新建會話")
+    _register("管理会话", en="Manage sessions", tw="管理會話", hk="管理會話")
+    _register("会话名称：", en="Session name: ", tw="會話名稱：", hk="會話名稱：")
+    _register("状态：", en="Status: ", tw="狀態：", hk="狀態：")
+    _register("阶段：", en="Stage: ", tw="階段：", hk="階段：")
+    _register("模式：", en="Mode: ", tw="模式：", hk="模式：")
+    _register("最后修改：", en="Last modified: ", tw="最後修改：", hk="最後修改：")
+    _register("源目录：", en="Source: ", tw="來源目錄：", hk="來源目錄：")
+    _register("目标目录：", en="Destination: ", tw="目標目錄：", hk="目標目錄：")
+    _register("（未设置）", en="(not set)", tw="（未設定）", hk="（未設定）")
+    _register(
+        "没有未完成的会话。",
+        en="No unfinished sessions.",
+        tw="沒有未完成的會話。",
+        hk="沒有未完成的會話。",
+    )
+    _register(
+        "新建向导会话",
+        en="New wizard session",
+        tw="新建精靈會話",
+        hk="新建精靈會話",
+    )
+    _register(
+        "请选择向导模式并输入会话名称。",
+        en="Choose a wizard mode and enter a session name.",
+        tw="請選擇精靈模式並輸入會話名稱。",
+        hk="請選擇精靈模式並輸入會話名稱。",
+    )
+    _register("会话名称", en="Session name", tw="會話名稱", hk="會話名稱")
+    _register("向导模式", en="Wizard mode", tw="精靈模式", hk="精靈模式")
+    _register("简易模式", en="Simple mode", tw="簡易模式", hk="簡易模式")
+    _register("高级模式", en="Advanced mode", tw="進階模式", hk="進階模式")
+    _register(
+        "简易模式（仅路径）",
+        en="Simple mode (paths only)",
+        tw="簡易模式（僅路徑）",
+        hk="簡易模式（僅路徑）",
+    )
+    _register(
+        "高级模式（全部选项）",
+        en="Advanced mode (all options)",
+        tw="進階模式（全部選項）",
+        hk="進階模式（全部選項）",
+    )
+    _register(
+        "简易模式只需填写源/目标路径；高级模式额外提供排除规则、镜像删除、重算、并行/重试、干跑等全部 sync 选项。",
+        en="Simple mode only asks for source and destination paths; Advanced mode additionally provides excludes, mirror deletion, rehash, concurrency/retries, dry run, and all other sync options.",
+        tw="簡易模式只需填寫來源／目標路徑；進階模式額外提供排除規則、鏡像刪除、重算、並行／重試、預演等全部 sync 選項。",
+        hk="簡易模式只需填寫來源／目標路徑；進階模式額外提供排除規則、鏡像刪除、重算、並行／重試、預演等全部 sync 選項。",
+    )
+    _register(
+        "会话名称不能为空。",
+        en="Session name cannot be empty.",
+        tw="會話名稱不能為空。",
+        hk="會話名稱不能為空。",
+    )
+    _register(
+        "会话名称不能超过 {max} 个字符。",
+        en="Session name cannot exceed {max} characters.",
+        tw="會話名稱不能超過 {max} 個字元。",
+        hk="會話名稱不能超過 {max} 個字元。",
+    )
+    _register(
+        '会话名称包含不允许的字符（不能含 \\ / : * ? " < > | 或控制字符）。',
+        en='Session name contains disallowed characters (must not contain \\ / : * ? " < > | or control characters).',
+        tw='會話名稱包含不允許的字元（不能含 \\ / : * ? " < > | 或控制字元）。',
+        hk='會話名稱包含不允許的字元（不能含 \\ / : * ? " < > | 或控制字元）。',
+    )
+    _register(
+        "已存在同名会话：{name}",
+        en="A session with this name already exists: {name}",
+        tw="已存在同名會話：{name}",
+        hk="已存在同名會話：{name}",
+    )
+    _register("返回", en="Back", tw="返回", hk="返回")
+    _register("创建并继续", en="Create and continue", tw="建立並繼續", hk="建立並繼續")
+    _register(
+        "向导配置 — {name}",
+        en="Wizard configuration — {name}",
+        tw="精靈設定 — {name}",
+        hk="精靈設定 — {name}",
+    )
+    _register("模式：", en="Mode: ", tw="模式：", hk="模式：")
+    _register("源目录", en="Source directory", tw="來源目錄", hk="來源目錄")
+    _register("目标目录", en="Destination directory", tw="目標目錄", hk="目標目錄")
+    _register("浏览…", en="Browse...", tw="瀏覽……", hk="瀏覽……")
+    _register(
+        "源目录路径（必填，必须已存在）",
+        en="Source directory path (required; must exist)",
+        tw="來源目錄路徑（必填，必須已存在）",
+        hk="來源目錄路徑（必填，必須已存在）",
+    )
+    _register(
+        "目标目录路径（必填，不存在时可创建）",
+        en="Destination directory path (required; created if missing)",
+        tw="目標目錄路徑（必填，不存在時可建立）",
+        hk="目標目錄路徑（必填，不存在時可建立）",
+    )
+    _register(
+        "排除规则（Git 风格，每行一条）",
+        en="Exclude rules (Git style, one per line)",
+        tw="排除規則（Git 風格，每行一條）",
+        hk="排除規則（Git 風格，每行一條）",
+    )
+    _register(
+        "例如：*.tmp、build/、!build/keep.txt",
+        en="e.g. *.tmp, build/, !build/keep.txt",
+        tw="例如：*.tmp、build/、!build/keep.txt",
+        hk="例如：*.tmp、build/、!build/keep.txt",
+    )
+    _register("同步选项", en="Sync options", tw="同步選項", hk="同步選項")
+    _register(
+        "镜像删除目标端多余项（--delete）",
+        en="Mirror-delete extra destination items (--delete)",
+        tw="鏡像刪除目標端多餘項目（--delete）",
+        hk="鏡像刪除目標端多餘項目（--delete）",
+    )
+    _register(
+        "强制隔离类型冲突障碍（--force，需先启用 --delete）",
+        en="Quarantine type-conflict obstacles (--force; requires --delete)",
+        tw="強制隔離類型衝突障礙（--force，需先啟用 --delete）",
+        hk="強制隔離類型衝突障礙（--force，需先啟用 --delete）",
+    )
+    _register(
+        "忽略缓存，强制重算全部哈希（--rehash）",
+        en="Ignore the cache and recompute all hashes (--rehash)",
+        tw="忽略快取，強制重算全部雜湊（--rehash）",
+        hk="忽略快取，強制重算全部雜湊（--rehash）",
+    )
+    _register(
+        "丢弃旧传输进度，从头开始（--no-resume）",
+        en="Discard old transfer progress and start over (--no-resume)",
+        tw="捨棄舊傳輸進度，從頭開始（--no-resume）",
+        hk="捨棄舊傳輸進度，從頭開始（--no-resume）",
+    )
+    _register(
+        "干跑：只生成哈希与预览，不写入目标（--dry-run）",
+        en="Dry run: build hashes and preview only, no destination writes (--dry-run)",
+        tw="預演：只產生雜湊與預覽，不寫入目標（--dry-run）",
+        hk="預演：只產生雜湊與預覽，不寫入目標（--dry-run）",
+    )
+    _register(
+        "跳过删除确认（--yes）",
+        en="Skip deletion confirmation (--yes)",
+        tw="略過刪除確認（--yes）",
+        hk="略過刪除確認（--yes）",
+    )
+    _register("并行上限：", en="Parallel limit: ", tw="並行上限：", hk="並行上限：")
+    _register("留空=自动", en="Blank = auto", tw="留空＝自動", hk="留空＝自動")
+    _register("重试次数：", en="Retries: ", tw="重試次數：", hk="重試次數：")
+    _register(
+        "提示：Enter/点击“生成计划”开始校验并重算哈希与计划；Ctrl+E 暂停并退出；Esc 返回会话列表。",
+        en="Tip: press Enter or click “Generate plan” to validate and rebuild hashes/plan; Ctrl+E pauses and exits; Esc returns to the session list.",
+        tw="提示：按 Enter 或點選「產生計畫」開始驗證並重新計算雜湊與計畫；Ctrl+E 暫停並退出；Esc 返回會話清單。",
+        hk="提示：按 Enter 或點擊「產生計劃」開始驗證並重新計算雜湊與計劃；Ctrl+E 暫停並退出；Esc 返回會話列表。",
+    )
+    _register("会话列表", en="Sessions", tw="會話清單", hk="會話列表")
+    _register("暂停并退出", en="Pause and exit", tw="暫停並退出", hk="暫停並退出")
+    _register("生成计划", en="Generate plan", tw="產生計畫", hk="產生計劃")
+    _register(
+        "--force 只能与 --delete 一起使用。",
+        en="--force can only be used with --delete.",
+        tw="--force 只能與 --delete 一起使用。",
+        hk="--force 只能與 --delete 一起使用。",
+    )
+    _register(
+        "并行上限必须是正整数，或留空表示自动。",
+        en="Parallel limit must be a positive integer, or blank for automatic.",
+        tw="並行上限必須是正整數，或留空表示自動。",
+        hk="並行上限必須是正整數，或留空表示自動。",
+    )
+    _register(
+        "重试次数必须是非负整数。",
+        en="Retries must be a non-negative integer.",
+        tw="重試次數必須是非負整數。",
+        hk="重試次數必須是非負整數。",
+    )
+    _register("请填写源目录路径。", en="Enter the source directory path.", tw="請填寫來源目錄路徑。", hk="請填寫來源目錄路徑。")
+    _register("请填写目标目录路径。", en="Enter the destination directory path.", tw="請填寫目標目錄路徑。", hk="請填寫目標目錄路徑。")
+    _register(
+        "目标目录不存在：{path}\n是否自动创建该目录并继续？",
+        en="Destination directory does not exist: {path}\nCreate it automatically and continue?",
+        tw="目標目錄不存在：{path}\n是否自動建立該目錄並繼續？",
+        hk="目標目錄不存在：{path}\n是否自動建立該目錄並繼續？",
+    )
+    _register(
+        "创建目标目录",
+        en="Create destination directory",
+        tw="建立目標目錄",
+        hk="建立目標目錄",
+    )
+    _register("取消", en="Cancel", tw="取消", hk="取消")
+    _register(
+        "选择源目录",
+        en="Choose source directory",
+        tw="選擇來源目錄",
+        hk="選擇來源目錄",
+    )
+    _register(
+        "选择目标目录",
+        en="Choose destination directory",
+        tw="選擇目標目錄",
+        hk="選擇目標目錄",
+    )
+    _register(
+        "输入目录路径后按 Enter 或点击“转到”",
+        en="Enter a directory path and press Enter or click “Go”",
+        tw="輸入目錄路徑後按 Enter 或點選「前往」",
+        hk="輸入目錄路徑後按 Enter 或點擊「前往」",
+    )
+    _register("转到", en="Go", tw="前往", hk="前往")
+    _register("上一级", en="Up one level", tw="上一層", hk="上一層")
+    _register(
+        "在目录树中单击目录可展开并选中；点击“选择当前目录”确认。可输入不存在的目标路径后直接确认，向导会询问是否创建。",
+        en="Click a directory in the tree to expand and select it; click “Use this directory” to confirm. A non-existent destination path can also be confirmed directly; the wizard will ask whether to create it.",
+        tw="在目錄樹中單擊目錄可展開並選取；點選「選擇目前目錄」確認。可輸入不存在的目標路徑後直接確認，精靈會詢問是否建立。",
+        hk="在目錄樹中點擊目錄可展開並選取；點擊「選擇目前目錄」確認。可輸入不存在的目標路徑後直接確認，精靈會詢問是否建立。",
+    )
+    _register(
+        "选择当前目录",
+        en="Use this directory",
+        tw="選擇目前目錄",
+        hk="選擇目前目錄",
+    )
+    _register(
+        "请输入目录路径。",
+        en="Enter a directory path.",
+        tw="請輸入目錄路徑。",
+        hk="請輸入目錄路徑。",
+    )
+    _register(
+        "目录不存在或不是目录：{path}",
+        en="Directory does not exist or is not a directory: {path}",
+        tw="目錄不存在或不是目錄：{path}",
+        hk="目錄不存在或不是目錄：{path}",
+    )
+    _register(
+        "路径已存在但不是目录：{path}",
+        en="Path exists but is not a directory: {path}",
+        tw="路徑已存在但不是目錄：{path}",
+        hk="路徑已存在但不是目錄：{path}",
+    )
+    _register(
+        "正在计算哈希与计划 — {name}",
+        en="Computing hashes and plan — {name}",
+        tw="正在計算雜湊與計畫 — {name}",
+        hk="正在計算雜湊與計劃 — {name}",
+    )
+    _register("准备扫描目录…", en="Preparing to scan directories...", tw="準備掃描目錄……", hk="準備掃描目錄……")
+    _register(
+        "哈希在任务边界停止；会话已保存，可稍后恢复。",
+        en="Hashing stops at a task boundary; the session is saved and can be resumed later.",
+        tw="雜湊會在任務邊界停止；會話已儲存，可稍後恢復。",
+        hk="雜湊會在任務邊界停止；會話已儲存，可稍後恢復。",
+    )
+    _register(
+        "临时退出（Ctrl+X）",
+        en="Temporary exit (Ctrl+X)",
+        tw="暫時退出（Ctrl+X）",
+        hk="暫時退出（Ctrl+X）",
+    )
+    _register("哈希表", en="Hash table", tw="雜湊表", hk="雜湊表")
+    _register(
+        "正在扫描目录并建立哈希表…（{label}）",
+        en="Scanning directories and building hash table... ({label})",
+        tw="正在掃描目錄並建立雜湊表……（{label}）",
+        hk="正在掃描目錄並建立雜湊表……（{label}）",
+    )
+    _register(
+        "正在暂停哈希计算，等待当前任务停止…",
+        en="Pausing hashing; waiting for the current task to stop...",
+        tw="正在暫停雜湊計算，等待目前任務停止……",
+        hk="正在暫停雜湊計算，等待目前任務停止……",
+    )
+    _register("已取消", en="Cancelled", tw="已取消", hk="已取消")
+    _register("无法生成同步计划", en="Cannot build sync plan", tw="無法產生同步計畫", hk="無法產生同步計劃")
+    _register(
+        "同步计划预览 — {name}",
+        en="Sync plan preview — {name}",
+        tw="同步計畫預覽 — {name}",
+        hk="同步計劃預覽 — {name}",
+    )
+    _register(
+        "确认计划无误后点击“开始执行”。执行前可返回修改配置；Ctrl+E 暂停并退出。",
+        en="Review the plan, then click “Start sync”. You can go back to edit settings; Ctrl+E pauses and exits.",
+        tw="確認計畫無誤後點選「開始執行」。執行前可返回修改設定；Ctrl+E 暫停並退出。",
+        hk="確認計劃無誤後點擊「開始執行」。執行前可返回修改設定；Ctrl+E 暫停並退出。",
+    )
+    _register("返回修改", en="Edit settings", tw="返回修改", hk="返回修改")
+    _register("开始执行", en="Start sync", tw="開始執行", hk="開始執行")
+    _register("确认删除", en="Confirm deletion", tw="確認刪除", hk="確認刪除")
+    _register(
+        "确认删除并执行",
+        en="Delete and run",
+        tw="確認刪除並執行",
+        hk="確認刪除並執行",
+    )
+    _register(
+        "干跑结束：未写入目标文件，未执行删除或隔离。",
+        en="Dry run complete: no destination files were written, and no deletions or quarantines were performed.",
+        tw="預演結束：未寫入目標檔案，未執行刪除或隔離。",
+        hk="預演結束：未寫入目標檔案，未執行刪除或隔離。",
+    )
+    _register("正在准备传输…", en="Preparing transfer...", tw="正在準備傳輸……", hk="正在準備傳輸……")
+    _register(
+        "正在准备传输并创建目录…",
+        en="Preparing transfer and creating directories...",
+        tw="正在準備傳輸並建立目錄……",
+        hk="正在準備傳輸並建立目錄……",
+    )
+    _register(
+        "正在临时退出，等待当前块结束并保存检查点…",
+        en="Temporarily exiting; waiting for the current block to finish and saving checkpoints...",
+        tw="正在暫時退出，等待目前區塊結束並儲存檢查點……",
+        hk="正在暫時退出，等待目前區塊結束並儲存檢查點……",
+    )
+    _register("同步完成", en="Sync complete", tw="同步完成", hk="同步完成")
+    _register("同步未完全成功", en="Sync did not complete successfully", tw="同步未完全成功", hk="同步未完全成功")
+    _register("干跑结束", en="Dry run complete", tw="預演結束", hk="預演結束")
+    _register("同步执行失败", en="Sync execution failed", tw="同步執行失敗", hk="同步執行失敗")
+    _register("会话：", en="Session: ", tw="會話：", hk="會話：")
+    _register("会话：{name}", en="Session: {name}", tw="會話：{name}", hk="會話：{name}")
+    _register("传输：", en="Transferred: ", tw="傳輸：", hk="傳輸：")
+    _register("删除：", en="Deleted: ", tw="刪除：", hk="刪除：")
+    _register("失败：", en="Failed: ", tw="失敗：", hk="失敗：")
+    _register("失败：{message}", en="Failed: {message}", tw="失敗：{message}", hk="失敗：{message}")
+    _register(
+        "会话已保留，可在“会话列表”中再次打开复用或删除。",
+        en="The session has been kept; you can reopen and reuse it or delete it from the sessions list.",
+        tw="會話已保留，可在「會話清單」中再次開啟重複使用或刪除。",
+        hk="會話已保留，可在「會話列表」中再次開啟重用或刪除。",
+    )
+    _register(
+        "会话已保存；可返回修改配置、查看会话列表或暂停并退出。",
+        en="The session has been saved; return to edit settings, view the sessions list, or pause and exit.",
+        tw="會話已儲存；可返回修改設定、查看會話清單或暫停並退出。",
+        hk="會話已儲存；可返回修改設定、查看會話列表或暫停並退出。",
+    )
+    _register("会话管理", en="Session management", tw="會話管理", hk="會話管理")
+    _register("搜索名称或路径（Ctrl+F）", en="Search name or path (Ctrl+F)", tw="搜尋名稱或路徑（Ctrl+F）", hk="搜尋名稱或路徑（Ctrl+F）")
+    _register("搜索", en="Search", tw="搜尋", hk="搜尋")
+    _register("全部状态", en="All statuses", tw="全部狀態", hk="全部狀態")
+    _register("未完成", en="Unfinished", tw="未完成", hk="未完成")
+    _register("失败", en="Failed", tw="失敗", hk="失敗")
+    _register("已完成", en="Completed", tw="已完成", hk="已完成")
+    _register("修改时间", en="Modified", tw="修改時間", hk="修改時間")
+    _register("创建时间", en="Created", tw="建立時間", hk="建立時間")
+    _register("名称", en="Name", tw="名稱", hk="名稱")
+    _register("状态", en="Status", tw="狀態", hk="狀態")
+    _register("降序 ↓", en="Descending ↓", tw="遞減 ↓", hk="遞減 ↓")
+    _register("升序 ↑", en="Ascending ↑", tw="遞增 ↑", hk="遞增 ↑")
+    _register("打开/复用", en="Open / reuse", tw="開啟／重複使用", hk="開啟／重用")
+    _register("删除", en="Delete", tw="刪除", hk="刪除")
+    _register("删除会话", en="Delete session", tw="刪除會話", hk="刪除會話")
+    _register("阶段", en="Stage", tw="階段", hk="階段")
+    _register(
+        "源 → 目标",
+        en="Source → Destination",
+        tw="來源 → 目標",
+        hk="來源 → 目標",
+    )
+    _register("进行中", en="In progress", tw="進行中", hk="進行中")
+    _register("配置", en="Configure", tw="設定", hk="設定")
+    _register("预览", en="Preview", tw="預覽", hk="預覽")
+    _register("传输", en="Transfer", tw="傳輸", hk="傳輸")
+    _register("完成", en="Done", tw="完成", hk="完成")
+    _register(
+        "请先选择一个会话。",
+        en="Select a session first.",
+        tw="請先選擇一個會話。",
+        hk="請先選擇一個會話。",
+    )
+    _register(
+        "确定删除会话“{name}”吗？\n仅删除会话记录，不会修改源目录或目标目录中的文件。",
+        en='Delete session "{name}"?\nOnly the session record is removed; files in the source and destination are untouched.',
+        tw="確定刪除會話「{name}」嗎？\n僅刪除會話記錄，不會修改來源目錄或目標目錄中的檔案。",
+        hk="確定刪除會話「{name}」嗎？\n僅刪除會話記錄，不會修改來源目錄或目標目錄中的檔案。",
+    )
+    _register(
+        "已暂停并退出向导；会话“{name}”已保存，可稍后恢复。",
+        en='Paused and exited the wizard; session "{name}" has been saved and can be resumed later.',
+        tw="已暫停並退出精靈；會話「{name}」已儲存，可稍後恢復。",
+        hk="已暫停並退出精靈；會話「{name}」已儲存，可稍後恢復。",
+    )
+    _register("保存会话失败：{error}", en="Failed to save session: {error}", tw="儲存會話失敗：{error}", hk="儲存會話失敗：{error}")
+    _register("找不到会话：{name}", en="Session not found: {name}", tw="找不到會話：{name}", hk="找不到會話：{name}")
+
     for key, values in _TRANSLATIONS.items():
         _EN[key] = values["en_US"]
         _ZH_TW[key] = values["zh_TW"]
