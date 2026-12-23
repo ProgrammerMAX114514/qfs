@@ -59,7 +59,7 @@ from qfs.output import ColorMode, Console, colorize_message
 from qfs.sync import (
     PreparedSync,
     SyncResult,
-    _confirm_message,
+    _human_size,
     emit_plan,
     execute_prepared,
     prepare_sync,
@@ -615,7 +615,9 @@ class ConfigScreen(WizardScreen):
                             id="opt-dry-run",
                         )
                         yield WizardCheckbox(
-                            tr("跳过删除确认（--yes）"),
+                            tr(
+                                "跳过删除确认（--yes；仅命令行生效，向导仍会确认）"
+                            ),
                             value=opts.yes,
                             id="opt-yes",
                         )
@@ -1039,10 +1041,17 @@ class PrepareScreen(WizardScreen):
         Binding("ctrl+x", "temp_exit", "临时退出", show=False, priority=True)
     ]
 
-    def __init__(self, session: Session, notice: str | None = None) -> None:
+    def __init__(
+        self,
+        session: Session,
+        notice: str | None = None,
+        *,
+        auto_execute: bool = False,
+    ) -> None:
         super().__init__()
         self._session = session
         self._notice = notice
+        self._auto_execute = auto_execute
         self._tracker = _HashTracker()
         self._cancel_event = threading.Event()
         self._temp_exit = False
@@ -1175,6 +1184,33 @@ class PrepareScreen(WizardScreen):
             delete=prepared.options.delete,
             obstacles=prepared.obstacles,
         )
+        if self._auto_execute:
+            if prepared.validation_error is None:
+                self._session.phase = PHASE_TRANSFER
+                self._session.status = STATUS_IN_PROGRESS
+                self._session.last_error = None
+                self.app.save_session(self._session)
+                self.app.switch_screen(
+                    ExecutionScreen(self._session, prepared, plan_lines)
+                )
+                return
+            self._session.phase = PHASE_PREVIEW
+            self._session.status = STATUS_IN_PROGRESS
+            self._session.last_error = prepared.validation_error
+            self.app.save_session(self._session)
+            self.app.switch_screen(
+                PreviewScreen(
+                    self._session,
+                    prepared,
+                    plan_lines,
+                    validation_error=prepared.validation_error,
+                    notice=tr(
+                        "已自动启用镜像删除与强制隔离，但仍无法执行；"
+                        "请返回修改配置处理冲突或障碍。"
+                    ),
+                )
+            )
+            return
         self._session.phase = PHASE_PREVIEW
         self._session.status = STATUS_IN_PROGRESS
         self._session.last_error = prepared.validation_error
@@ -1315,7 +1351,6 @@ class PreviewScreen(WizardScreen):
                     tr("开始执行"),
                     id="preview-start",
                     variant="primary",
-                    disabled=self._validation_error is not None,
                 )
 
     def _preview_scroll(self) -> VerticalScroll | None:
@@ -1358,8 +1393,6 @@ class PreviewScreen(WizardScreen):
         log = self.query_one("#plan-log", RichLog)
         for text in _colorize_lines(self._plan_lines):
             log.write(text)
-        if self._validation_error:
-            self.query_one("#preview-start", Button).disabled = True
         self.query_one("#preview-start", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -1374,37 +1407,159 @@ class PreviewScreen(WizardScreen):
         elif button_id == "preview-start":
             self._start()
 
+    def _can_auto_enable(self) -> bool:
+        opts = self._prepared.options
+        return (
+            self._validation_error is not None
+            and bool(self._prepared.plan.conflicts)
+            and not (opts.delete and opts.force)
+        )
+
+    def _confirmation_text(self) -> tuple[str, bool]:
+        plan = self._prepared.plan
+        overwrites = [
+            item for item in plan.transfers if item.overwrite
+        ]
+        overwrite_bytes = sum(item.entry.size or 0 for item in overwrites)
+        delete_files = len(plan.delete_files)
+        delete_dirs = len(plan.delete_dirs)
+        obstacles = len(self._prepared.obstacles)
+        destructive = bool(
+            overwrites or delete_files or delete_dirs or obstacles
+        )
+        if not destructive:
+            return (
+                tr(
+                    "本次计划不包含覆盖、删除或隔离操作。\n"
+                    "确认开始执行吗？"
+                ),
+                False,
+            )
+        lines = [tr("本次计划包含破坏性操作：")]
+        if overwrites:
+            lines.append(
+                "  - "
+                + tr("覆盖目标端已有文件：{count} 个（{size}）").format(
+                    count=len(overwrites),
+                    size=_human_size(overwrite_bytes),
+                )
+            )
+        if delete_files or delete_dirs:
+            lines.append(
+                "  - "
+                + tr(
+                    "删除目标端多余项：{files} 个文件、{dirs} 个目录"
+                ).format(files=delete_files, dirs=delete_dirs)
+            )
+        if obstacles:
+            lines.append(
+                "  - "
+                + tr("隔离类型冲突障碍：{count} 个").format(
+                    count=obstacles
+                )
+            )
+        lines.append(
+            tr("警告：被替换、删除或隔离的文件将永远无法恢复。")
+        )
+        return "\n".join(lines), True
+
     def _start(self) -> None:
-        if self._validation_error is not None:
-            return
         opts = self._prepared.options
         if opts.dry_run:
             self._finish_dry_run()
             return
-        if (
-            opts.delete
-            and not opts.yes
-            and (self._prepared.plan.deletions or self._prepared.obstacles)
-        ):
-            message = _confirm_message(
-                self._prepared.plan, self._prepared.obstacles
-            )
-            self.app.push_screen(
-                ConfirmModal(
-                    title=tr("确认删除"),
-                    message=message,
-                    confirm_label=tr("确认删除并执行"),
-                    cancel_label=tr("取消"),
-                    danger=True,
-                ),
-                callback=self._after_delete_confirm,
-            )
+        if self._validation_error is not None:
+            if self._can_auto_enable():
+                self._confirm_auto_enable()
+            else:
+                self._show_cannot_execute()
             return
-        self._execute()
+        message, destructive = self._confirmation_text()
+        self.app.push_screen(
+            ConfirmModal(
+                title=(
+                    tr("确认执行破坏性操作")
+                    if destructive
+                    else tr("确认开始执行")
+                ),
+                message=message,
+                confirm_label=(
+                    tr("确认并执行") if destructive else tr("开始执行")
+                ),
+                cancel_label=tr("取消"),
+                danger=destructive,
+            ),
+            callback=self._after_execute_confirm,
+        )
 
-    def _after_delete_confirm(self, confirmed: bool | None) -> None:
+    def _after_execute_confirm(self, confirmed: bool | None) -> None:
         if confirmed:
             self._execute()
+
+    def _confirm_auto_enable(self) -> None:
+        count = len(self._prepared.plan.conflicts)
+        lines = [
+            tr(
+                "检测到 {count} 个路径类型冲突，需要启用镜像删除（--delete）"
+                "与强制隔离（--force）才能继续。"
+            ).format(count=count)
+        ]
+        if self._session.mode == MODE_ADVANCED:
+            lines.append(tr("确认后将自动启用这两个选项。"))
+        else:
+            lines.append(
+                tr("确认后将切换到高级模式，并自动启用这两个选项。")
+            )
+        lines.append(
+            tr(
+                "重新生成计划后会立即开始执行；目标端多余项将被删除、"
+                "冲突障碍将被隔离，被替换、删除或隔离的文件将永远无法恢复。"
+            )
+        )
+        self.app.push_screen(
+            ConfirmModal(
+                title=tr("启用删除与强制隔离并执行"),
+                message="\n".join(lines),
+                confirm_label=tr("启用并执行"),
+                cancel_label=tr("取消"),
+                danger=True,
+            ),
+            callback=self._after_auto_enable_confirm,
+        )
+
+    def _after_auto_enable_confirm(self, confirmed: bool | None) -> None:
+        if not confirmed:
+            return
+        session = self._session
+        session.mode = MODE_ADVANCED
+        session.options.delete = True
+        session.options.force = True
+        self.app.save_session(session)
+        self.app.switch_screen(
+            PrepareScreen(session, auto_execute=True)
+        )
+
+    def _show_cannot_execute(self) -> None:
+        detail = (self._validation_error or "").splitlines()
+        reason = detail[0] if detail else (self._validation_error or "")
+        self.app.push_screen(
+            ConfirmModal(
+                title=tr("无法执行计划"),
+                message=tr(
+                    "当前计划仍无法执行：{reason}\n"
+                    "请返回修改配置或先处理目标端障碍后再试。"
+                ).format(reason=reason),
+                confirm_label=tr("返回修改"),
+                cancel_label=tr("关闭"),
+            ),
+            callback=self._after_cannot_execute,
+        )
+
+    def _after_cannot_execute(self, confirmed: bool | None) -> None:
+        if confirmed:
+            self._session.phase = PHASE_CONFIG
+            self.app.save_session(self._session)
+            self.app.switch_screen(ConfigScreen(self._session))
 
     def _execute(self) -> None:
         self._session.phase = PHASE_TRANSFER

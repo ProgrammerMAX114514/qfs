@@ -1919,10 +1919,10 @@ def _load_catalog() -> None:
         hk="預演：只產生雜湊與預覽，不寫入目標（--dry-run）",
     )
     _register(
-        "跳过删除确认（--yes）",
-        en="Skip deletion confirmation (--yes)",
-        tw="略過刪除確認（--yes）",
-        hk="略過刪除確認（--yes）",
+        "跳过删除确认（--yes；仅命令行生效，向导仍会确认）",
+        en="Skip deletion confirmation (--yes; CLI only, the wizard still confirms)",
+        tw="略過刪除確認（--yes；僅命令列生效，嚮導仍會確認）",
+        hk="略過刪除確認（--yes；僅命令列生效，嚮導仍會確認）",
     )
     _register("并行上限：", en="Parallel limit: ", tw="並行上限：", hk="並行上限：")
     _register("留空=自动", en="Blank = auto", tw="留空＝自動", hk="留空＝自動")
@@ -2067,6 +2067,115 @@ def _load_catalog() -> None:
     )
     _register("返回修改", en="Edit settings", tw="返回修改", hk="返回修改")
     _register("开始执行", en="Start sync", tw="開始執行", hk="開始執行")
+    _register(
+        "确认执行破坏性操作",
+        en="Confirm destructive operation",
+        tw="確認執行破壞性操作",
+        hk="確認執行破壞性操作",
+    )
+    _register(
+        "确认并执行",
+        en="Confirm and run",
+        tw="確認並執行",
+        hk="確認並執行",
+    )
+    _register(
+        "确认开始执行",
+        en="Confirm start",
+        tw="確認開始執行",
+        hk="確認開始執行",
+    )
+    _register(
+        "本次计划包含破坏性操作：",
+        en="This plan includes destructive operations:",
+        tw="本計畫包含破壞性操作：",
+        hk="本計劃包含破壞性操作：",
+    )
+    _register(
+        "覆盖目标端已有文件：{count} 个（{size}）",
+        en="Overwrite existing destination files: {count} ({size})",
+        tw="覆蓋目標端已有檔案：{count} 個（{size}）",
+        hk="覆寫目標端已有檔案：{count} 個（{size}）",
+    )
+    _register(
+        "删除目标端多余项：{files} 个文件、{dirs} 个目录",
+        en="Delete extra destination items: {files} files, {dirs} directories",
+        tw="刪除目標端多餘項目：{files} 個檔案、{dirs} 個目錄",
+        hk="刪除目標端多餘項目：{files} 個檔案、{dirs} 個目錄",
+    )
+    _register(
+        "隔离类型冲突障碍：{count} 个",
+        en="Quarantine type-conflict obstacles: {count}",
+        tw="隔離類型衝突障礙：{count} 個",
+        hk="隔離類型衝突障礙：{count} 個",
+    )
+    _register(
+        "警告：被替换、删除或隔离的文件将永远无法恢复。",
+        en="Warning: replaced, deleted, or quarantined files cannot be recovered.",
+        tw="警告：被替換、刪除或隔離的檔案將永遠無法復原。",
+        hk="警告：被替換、刪除或隔離的檔案將永遠無法復原。",
+    )
+    _register(
+        "本次计划不包含覆盖、删除或隔离操作。\n确认开始执行吗？",
+        en="This plan contains no overwrite, deletion, or quarantine operations.\nStart anyway?",
+        tw="本計畫不包含覆蓋、刪除或隔離操作。\n確認開始執行嗎？",
+        hk="本計劃不包含覆寫、刪除或隔離操作。\n確認開始執行嗎？",
+    )
+    _register(
+        "检测到 {count} 个路径类型冲突，需要启用镜像删除（--delete）与强制隔离（--force）才能继续。",
+        en="Detected {count} path type conflicts; mirror deletion (--delete) and forced quarantine (--force) are required to continue.",
+        tw="偵測到 {count} 個路徑類型衝突，需要啟用鏡像刪除（--delete）與強制隔離（--force）才能繼續。",
+        hk="偵測到 {count} 個路徑類型衝突，需要啟用鏡像刪除（--delete）與強制隔離（--force）才能繼續。",
+    )
+    _register(
+        "确认后将自动启用这两个选项。",
+        en="Confirming will enable both options automatically.",
+        tw="確認後將自動啟用這兩個選項。",
+        hk="確認後將自動啟用這兩個選項。",
+    )
+    _register(
+        "确认后将切换到高级模式，并自动启用这两个选项。",
+        en="Confirming will switch to advanced mode and enable both options automatically.",
+        tw="確認後將切換到進階模式，並自動啟用這兩個選項。",
+        hk="確認後將切換到進階模式，並自動啟用這兩個選項。",
+    )
+    _register(
+        "重新生成计划后会立即开始执行；目标端多余项将被删除、冲突障碍将被隔离，被替换、删除或隔离的文件将永远无法恢复。",
+        en="The plan will be regenerated and execution will start immediately; extra destination items will be deleted, conflict obstacles will be quarantined, and replaced, deleted, or quarantined files cannot be recovered.",
+        tw="重新產生計畫後會立即開始執行；目標端多餘項目將被刪除、衝突障礙將被隔離，被替換、刪除或隔離的檔案將永遠無法復原。",
+        hk="重新產生計劃後會立即開始執行；目標端多餘項目將被刪除、衝突障礙將被隔離，被替換、刪除或隔離的檔案將永遠無法復原。",
+    )
+    _register(
+        "启用删除与强制隔离并执行",
+        en="Enable deletion and forced quarantine, then run",
+        tw="啟用刪除與強制隔離並執行",
+        hk="啟用刪除與強制隔離並執行",
+    )
+    _register(
+        "启用并执行",
+        en="Enable and run",
+        tw="啟用並執行",
+        hk="啟用並執行",
+    )
+    _register(
+        "已自动启用镜像删除与强制隔离，但仍无法执行；请返回修改配置处理冲突或障碍。",
+        en="Mirror deletion and forced quarantine were enabled automatically, but execution is still blocked; go back and adjust the configuration.",
+        tw="已自動啟用鏡像刪除與強制隔離，但仍無法執行；請返回修改設定處理衝突或障礙。",
+        hk="已自動啟用鏡像刪除與強制隔離，但仍無法執行；請返回修改設定處理衝突或障礙。",
+    )
+    _register(
+        "无法执行计划",
+        en="Cannot run plan",
+        tw="無法執行計畫",
+        hk="無法執行計劃",
+    )
+    _register(
+        "当前计划仍无法执行：{reason}\n请返回修改配置或先处理目标端障碍后再试。",
+        en="The plan still cannot run: {reason}\nGo back and modify settings or resolve destination obstacles first.",
+        tw="目前計畫仍無法執行：{reason}\n請返回修改設定或先處理目標端障礙後再試。",
+        hk="目前計劃仍無法執行：{reason}\n請返回修改設定或先處理目標端障礙後再試。",
+    )
+    _register("关闭", en="Close", tw="關閉", hk="關閉")
     _register("确认删除", en="Confirm deletion", tw="確認刪除", hk="確認刪除")
     _register(
         "确认删除并执行",

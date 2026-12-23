@@ -26,12 +26,16 @@ from qfs.exclude import ExcludeRules
 from qfs.sync import SyncOptions, emit_plan, execute_prepared, prepare_sync
 from qfs.wizard import (
     ConfigScreen,
+    ConfirmModal,
+    ExecutionScreen,
     HomeScreen,
     LanguageScreen,
     NewSessionScreen,
     PreviewScreen,
+    ResultScreen,
     SessionListScreen,
     WizardApp,
+    WizardCheckbox,
     run_wizard,
     terminal_requirement_message,
     terminal_size_ok,
@@ -381,10 +385,21 @@ def test_preview_keeps_footer_visible_and_scrolls_with_long_errors(
             start = app.screen.query_one("#preview-start")
             hint = app.screen.query_one(".footer-hint")
             scroll = app.screen.query_one("#preview-scroll")
-            assert start.disabled is True
+            assert start.disabled is False
             assert start.region.bottom <= 30
             assert hint.region.bottom <= 30
             assert scroll.max_scroll_y > 0
+            start.focus()
+            await pilot.pause()
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmModal)
+            assert app.screen._danger is True
+            assert "永远无法恢复" in app.screen._message
+            await pilot.click("#modal-no")
+            await pilot.pause()
+            assert isinstance(app.screen, PreviewScreen)
+            assert session.options.force is False
             await pilot.press("pagedown")
             await pilot.pause()
             assert scroll.scroll_y > 0
@@ -400,6 +415,220 @@ def test_preview_keeps_footer_visible_and_scrolls_with_long_errors(
             await pilot.press("up")
             await pilot.pause()
             assert scroll.scroll_y == 0
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def _preview_lines(prepared) -> list[str]:
+    lines: list[str] = []
+    emit_plan(
+        lines.append,
+        prepared.plan,
+        delete=prepared.options.delete,
+        obstacles=prepared.obstacles,
+    )
+    return lines
+
+
+async def _wait_screen(app: WizardApp, pilot, screen_type: type) -> None:
+    for _ in range(80):
+        if isinstance(app.screen, screen_type):
+            return
+        await pilot.pause()
+    raise AssertionError(f"expected {screen_type.__name__}, got {type(app.screen).__name__}")
+
+
+def test_preview_confirmations_for_new_and_destructive_plans(tmp_path) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            # Non-destructive: only a new file, simple confirmation.
+            src = tmp_path / "new-src"
+            dst = tmp_path / "new-dst"
+            src.mkdir()
+            dst.mkdir()
+            (src / "new.txt").write_bytes(b"new")
+            prepared = prepare_sync(
+                src,
+                dst,
+                ExcludeRules(()),
+                SyncOptions(),
+                emit=lambda _line: None,
+            )
+            session = store.create(name="non-destructive")
+            session.mode = MODE_ADVANCED
+            session.options.src = str(src)
+            session.options.dst = str(dst)
+            store.save(session)
+            app.switch_screen(
+                PreviewScreen(session, prepared, _preview_lines(prepared))
+            )
+            await pilot.pause()
+            await pilot.pause()
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmModal)
+            assert app.screen._danger is False
+            assert "确认开始执行吗" in app.screen._message
+            await pilot.click("#modal-no")
+            await pilot.pause()
+            assert isinstance(app.screen, PreviewScreen)
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            await pilot.click("#modal-yes")
+            await pilot.pause()
+            await _wait_screen(app, pilot, ResultScreen)
+            assert (dst / "new.txt").read_bytes() == b"new"
+
+            # Destructive overwrite: --yes does not skip the wizard warning.
+            src = tmp_path / "over-src"
+            dst = tmp_path / "over-dst"
+            src.mkdir()
+            dst.mkdir()
+            (src / "a.txt").write_bytes(b"new")
+            (dst / "a.txt").write_bytes(b"old")
+            prepared = prepare_sync(
+                src,
+                dst,
+                ExcludeRules(()),
+                SyncOptions(yes=True),
+                emit=lambda _line: None,
+            )
+            session = store.create(name="overwrite")
+            session.mode = MODE_ADVANCED
+            session.options.src = str(src)
+            session.options.dst = str(dst)
+            session.options.yes = True
+            store.save(session)
+            app.switch_screen(
+                PreviewScreen(session, prepared, _preview_lines(prepared))
+            )
+            await pilot.pause()
+            await pilot.pause()
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmModal)
+            assert app.screen._danger is True
+            assert "覆盖目标端已有文件：1 个" in app.screen._message
+            assert "永远无法恢复" in app.screen._message
+            await pilot.click("#modal-yes")
+            await pilot.pause()
+            await _wait_screen(app, pilot, ResultScreen)
+            assert (dst / "a.txt").read_bytes() == b"new"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def test_preview_conflict_confirm_enables_delete_and_force_and_runs(
+    tmp_path,
+) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "conflict").write_bytes(b"src file")
+    (dst / "conflict").mkdir()
+    (dst / "conflict" / "old.txt").write_bytes(b"old")
+    prepared = prepare_sync(
+        src,
+        dst,
+        ExcludeRules(()),
+        SyncOptions(delete=False, force=False),
+        emit=lambda _line: None,
+    )
+    assert prepared.validation_error is not None
+    lines = _preview_lines(prepared)
+    session = store.create(name="conflicts", mode=MODE_SIMPLE)
+    session.options.src = str(src)
+    session.options.dst = str(dst)
+    store.save(session)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            app.switch_screen(
+                PreviewScreen(
+                    session,
+                    prepared,
+                    lines,
+                    validation_error=prepared.validation_error,
+                )
+            )
+            await pilot.pause()
+            await pilot.pause()
+            start = app.screen.query_one("#preview-start")
+            assert start.disabled is False
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmModal)
+            assert app.screen._danger is True
+            assert "永远无法恢复" in app.screen._message
+            await pilot.click("#modal-no")
+            await pilot.pause()
+            assert isinstance(app.screen, PreviewScreen)
+            assert session.mode == MODE_SIMPLE
+            assert session.options.delete is False
+            assert session.options.force is False
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            await pilot.click("#modal-yes")
+            await pilot.pause()
+            assert session.mode == MODE_ADVANCED
+            assert session.options.delete is True
+            assert session.options.force is True
+            await _wait_screen(app, pilot, ResultScreen)
+            assert (dst / "conflict").is_file()
+            assert (dst / "conflict").read_bytes() == b"src file"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def test_wizard_checkbox_glyphs_and_toggle(tmp_path) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+    session = store.create(name="checkbox", mode=MODE_ADVANCED)
+    session.options = SessionOptions(src="R:\\src", dst="R:\\dst")
+    store.save(session)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.pause()
+            app.switch_screen(ConfigScreen(session))
+            await pilot.pause()
+            await pilot.pause()
+            box = app.screen.query_one("#opt-delete", WizardCheckbox)
+            assert box.value is False
+            assert "[ ]" in box.render().plain
+            assert "[✓]" not in box.render().plain
+            await pilot.click("#opt-delete")
+            await pilot.pause()
+            assert box.value is True
+            assert session.options.delete is True
+            assert "[✓]" in box.render().plain
+            box.focus()
+            await pilot.pause()
+            await pilot.press("space")
+            await pilot.pause()
+            assert box.value is False
+            assert session.options.delete is False
+            assert "[ ]" in box.render().plain
 
     try:
         asyncio.run(scenario())
