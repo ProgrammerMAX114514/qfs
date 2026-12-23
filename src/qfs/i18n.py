@@ -2060,10 +2060,10 @@ def _load_catalog() -> None:
         hk="同步計劃預覽 — {name}",
     )
     _register(
-        "确认计划无误后点击“开始执行”。执行前可返回修改配置；Ctrl+E 暂停并退出。",
-        en="Review the plan, then click “Start sync”. You can go back to edit settings; Ctrl+E pauses and exits.",
-        tw="確認計畫無誤後點選「開始執行」。執行前可返回修改設定；Ctrl+E 暫停並退出。",
-        hk="確認計劃無誤後點擊「開始執行」。執行前可返回修改設定；Ctrl+E 暫停並退出。",
+        "↑/↓ 或 PageUp/PageDown 滚动计划；确认无误后点击“开始执行”；返回修改可调整配置，Ctrl+E 暂停并退出。",
+        en="Scroll the plan with ↑/↓ or PageUp/PageDown; click “Start sync” when it looks right. Choose Edit settings to change options; Ctrl+E pauses and exits.",
+        tw="↑/↓ 或 PageUp/PageDown 捲動計畫；確認無誤後點選「開始執行」；返回修改可調整設定，Ctrl+E 暫停並退出。",
+        hk="↑/↓ 或 PageUp/PageDown 滾動計劃；確認無誤後點擊「開始執行」；返回修改可調整設定，Ctrl+E 暫停並退出。",
     )
     _register("返回修改", en="Edit settings", tw="返回修改", hk="返回修改")
     _register("开始执行", en="Start sync", tw="開始執行", hk="開始執行")

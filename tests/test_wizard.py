@@ -23,12 +23,13 @@ from textual.widgets import Select
 from qfs.i18n import Language, current_language, set_language
 from qfs.output import ColorMode, Console
 from qfs.exclude import ExcludeRules
-from qfs.sync import SyncOptions, execute_prepared, prepare_sync
+from qfs.sync import SyncOptions, emit_plan, execute_prepared, prepare_sync
 from qfs.wizard import (
     ConfigScreen,
     HomeScreen,
     LanguageScreen,
     NewSessionScreen,
+    PreviewScreen,
     SessionListScreen,
     WizardApp,
     run_wizard,
@@ -305,6 +306,100 @@ def test_wizard_textual_smoke_language_home_list_new_and_config(
             assert app.current_session.mode == MODE_SIMPLE
             mode_select = app.screen.query_one("#cfg-mode", Select)
             assert mode_select.value == MODE_SIMPLE
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def test_preview_keeps_footer_visible_and_scrolls_with_long_errors(
+    tmp_path,
+) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    pair = "/".join(
+        [
+            "long_pager_section_conflict",
+            "nested_level_two_directory_segment_00",
+            "nested_level_three_directory_segment_00",
+            "nested_level_four_directory_segment_00",
+            "very_long_file_name_for_pager_wrapping_demo_conflict_{index:02d}.txt",
+        ]
+    )
+    for index in range(12):
+        rel = pair.format(index=index)
+        (src.joinpath(*rel.split("/")).parent).mkdir(
+            parents=True, exist_ok=True
+        )
+        (src.joinpath(*rel.split("/"))).write_bytes(
+            f"source file {index}".encode("ascii")
+        )
+        dst_child = dst.joinpath(*rel.split("/"))
+        dst_child.mkdir(parents=True, exist_ok=True)
+        (dst_child / "old.txt").write_bytes(b"old")
+    prepared = prepare_sync(
+        src,
+        dst,
+        ExcludeRules(()),
+        SyncOptions(delete=True, force=False),
+        emit=lambda _line: None,
+    )
+    assert prepared.validation_error is not None
+    plan_lines: list[str] = []
+    emit_plan(
+        plan_lines.append,
+        prepared.plan,
+        delete=True,
+        obstacles=prepared.obstacles,
+    )
+    session = store.create(name="preview-layout")
+    session.mode = MODE_ADVANCED
+    session.options.src = str(src)
+    session.options.dst = str(dst)
+    session.options.delete = True
+    store.save(session)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            app.switch_screen(
+                PreviewScreen(
+                    session,
+                    prepared,
+                    plan_lines,
+                    validation_error=prepared.validation_error,
+                )
+            )
+            for _ in range(3):
+                await pilot.pause()
+            start = app.screen.query_one("#preview-start")
+            hint = app.screen.query_one(".footer-hint")
+            scroll = app.screen.query_one("#preview-scroll")
+            assert start.disabled is True
+            assert start.region.bottom <= 30
+            assert hint.region.bottom <= 30
+            assert scroll.max_scroll_y > 0
+            await pilot.press("pagedown")
+            await pilot.pause()
+            assert scroll.scroll_y > 0
+            await pilot.press("end")
+            await pilot.pause()
+            assert scroll.scroll_y == scroll.max_scroll_y
+            await pilot.press("home")
+            await pilot.pause()
+            assert scroll.scroll_y == 0
+            await pilot.press("down")
+            await pilot.pause()
+            assert scroll.scroll_y == 1
+            await pilot.press("up")
+            await pilot.pause()
+            assert scroll.scroll_y == 0
 
     try:
         asyncio.run(scenario())

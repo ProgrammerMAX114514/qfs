@@ -1237,6 +1237,15 @@ class PrepareScreen(WizardScreen):
 
 
 class PreviewScreen(WizardScreen):
+    BINDINGS = [
+        Binding("pageup", "scroll_page_up", show=False, priority=True),
+        Binding("pagedown", "scroll_page_down", show=False, priority=True),
+        Binding("up", "scroll_line_up", show=False, priority=True),
+        Binding("down", "scroll_line_down", show=False, priority=True),
+        Binding("home", "scroll_home", show=False, priority=True),
+        Binding("end", "scroll_end", show=False, priority=True),
+    ]
+
     def __init__(
         self,
         session: Session,
@@ -1259,7 +1268,6 @@ class PreviewScreen(WizardScreen):
                 tr("同步计划预览 — {name}").format(name=self._session.name),
                 classes="wizard-title",
             )
-            opts = self._prepared.options
             mode_text = _mode_label(self._session.mode)
             summary = (
                 f"{tr('模式：')}{mode_text}  "
@@ -1269,24 +1277,25 @@ class PreviewScreen(WizardScreen):
             yield Static(summary, classes="session-detail", markup=False)
             if self._notice:
                 yield Static(self._notice, classes="warning", markup=False)
-            if self._validation_error:
-                yield Static(
-                    self._validation_error,
-                    id="preview-alert",
-                    classes="error",
+            with VerticalScroll(id="preview-scroll"):
+                if self._validation_error:
+                    yield Static(
+                        self._validation_error,
+                        id="preview-alert",
+                        classes="error",
+                        markup=False,
+                    )
+                yield RichLog(
+                    id="plan-log",
+                    highlight=False,
                     markup=False,
+                    wrap=True,
+                    auto_scroll=False,
                 )
-            yield RichLog(
-                id="plan-log",
-                highlight=False,
-                markup=False,
-                wrap=True,
-                auto_scroll=False,
-            )
             yield Static(
                 tr(
-                    "确认计划无误后点击“开始执行”。执行前可返回修改配置；"
-                    "Ctrl+E 暂停并退出。"
+                    "↑/↓ 或 PageUp/PageDown 滚动计划；确认无误后点击“开始执行”；"
+                    "返回修改可调整配置，Ctrl+E 暂停并退出。"
                 ),
                 classes="hint footer-hint",
             )
@@ -1299,6 +1308,42 @@ class PreviewScreen(WizardScreen):
                     variant="primary",
                     disabled=self._validation_error is not None,
                 )
+
+    def _preview_scroll(self) -> VerticalScroll | None:
+        try:
+            return self.query_one("#preview-scroll", VerticalScroll)
+        except Exception:
+            return None
+
+    def action_scroll_page_up(self) -> None:
+        scroll = self._preview_scroll()
+        if scroll is not None:
+            scroll.scroll_page_up(animate=False)
+
+    def action_scroll_page_down(self) -> None:
+        scroll = self._preview_scroll()
+        if scroll is not None:
+            scroll.scroll_page_down(animate=False)
+
+    def action_scroll_line_up(self) -> None:
+        scroll = self._preview_scroll()
+        if scroll is not None:
+            scroll.scroll_up(animate=False)
+
+    def action_scroll_line_down(self) -> None:
+        scroll = self._preview_scroll()
+        if scroll is not None:
+            scroll.scroll_down(animate=False)
+
+    def action_scroll_home(self) -> None:
+        scroll = self._preview_scroll()
+        if scroll is not None:
+            scroll.scroll_home(animate=False)
+
+    def action_scroll_end(self) -> None:
+        scroll = self._preview_scroll()
+        if scroll is not None:
+            scroll.scroll_end(animate=False)
 
     def on_mount(self) -> None:
         log = self.query_one("#plan-log", RichLog)
@@ -2118,6 +2163,16 @@ class WizardApp(App[WizardOutcome]):
         border: solid #334155;
         padding: 0 1;
         margin-top: 1;
+    }
+    #preview-scroll {
+        height: 1fr;
+        overflow-y: auto;
+    }
+    #preview-scroll #plan-log {
+        height: auto;
+    }
+    #preview-scroll #preview-alert {
+        margin-top: 0;
     }
     #session-table {
         height: 1fr;
