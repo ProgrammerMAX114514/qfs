@@ -30,6 +30,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
@@ -230,6 +231,20 @@ class _TuiHashProgress:
 
     def stop(self) -> None:
         self._tracker.stop()
+
+
+class WizardCheckbox(Checkbox):
+    """Checkbox rendered as an explicit ``[ ]`` / ``[✓]`` glyph."""
+
+    @property
+    def _button(self) -> Content:
+        style = self.get_visual_style("toggle--button")
+        mark = "✓" if self.value else " "
+        return Content.assemble(
+            ("[", style),
+            (mark, style),
+            ("]", style),
+        )
 
 
 class ConfirmModal(ModalScreen[bool]):
@@ -574,41 +589,35 @@ class ConfigScreen(WizardScreen):
                     )
                     yield Label(tr("同步选项"), classes="field-label")
                     with Vertical(id="option-checks"):
-                        yield Checkbox(
+                        yield WizardCheckbox(
                             tr("镜像删除目标端多余项（--delete）"),
                             value=opts.delete,
                             id="opt-delete",
-                            compact=True,
                         )
-                        yield Checkbox(
+                        yield WizardCheckbox(
                             tr("强制隔离类型冲突障碍（--force，需先启用 --delete）"),
                             value=opts.force,
                             id="opt-force",
-                            compact=True,
                         )
-                        yield Checkbox(
+                        yield WizardCheckbox(
                             tr("忽略缓存，强制重算全部哈希（--rehash）"),
                             value=opts.rehash,
                             id="opt-rehash",
-                            compact=True,
                         )
-                        yield Checkbox(
+                        yield WizardCheckbox(
                             tr("丢弃旧传输进度，从头开始（--no-resume）"),
                             value=opts.no_resume,
                             id="opt-no-resume",
-                            compact=True,
                         )
-                        yield Checkbox(
+                        yield WizardCheckbox(
                             tr("干跑：只生成哈希与预览，不写入目标（--dry-run）"),
                             value=opts.dry_run,
                             id="opt-dry-run",
-                            compact=True,
                         )
-                        yield Checkbox(
+                        yield WizardCheckbox(
                             tr("跳过删除确认（--yes）"),
                             value=opts.yes,
                             id="opt-yes",
-                            compact=True,
                         )
                     with Horizontal(classes="field-row"):
                         yield Label(tr("并行上限："), classes="inline-label")
@@ -2155,8 +2164,42 @@ class WizardApp(App[WizardOutcome]):
     #option-checks {
         height: auto;
     }
-    #option-checks Checkbox {
-        height: auto;
+    #option-checks WizardCheckbox {
+        height: 1;
+        width: 100%;
+        border: none;
+        padding: 0;
+        margin: 0;
+        background: #0B1220;
+        color: #E2E8F0;
+    }
+    #option-checks WizardCheckbox > .toggle--button {
+        color: #94A3B8;
+        background: #0B1220;
+        text-style: bold;
+    }
+    #option-checks WizardCheckbox.-on > .toggle--button {
+        color: #4ADE80;
+        background: #0B1220;
+        text-style: bold;
+    }
+    #option-checks WizardCheckbox > .toggle--label {
+        color: #E2E8F0;
+        background: #0B1220;
+    }
+    #option-checks WizardCheckbox:focus {
+        border: none;
+        background: #1E293B;
+        color: #F8FAFC;
+    }
+    #option-checks WizardCheckbox:focus > .toggle--label {
+        color: #F8FAFC;
+        background: #1E293B;
+        text-style: bold;
+    }
+    #option-checks WizardCheckbox:blur:hover > .toggle--label {
+        color: #F8FAFC;
+        background: #172033;
     }
     #plan-log, #result-log, #error-log {
         height: 1fr;
