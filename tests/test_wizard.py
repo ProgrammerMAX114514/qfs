@@ -188,13 +188,16 @@ def test_session_search_filter_sort_and_status_categories(tmp_path) -> None:
     done.options.dst = r"R:\archive"
     done.created_at = "2026-12-22T10:00:00+08:00"
     done.updated_at = "2026-12-22T11:00:00+08:00"
+    store.save(done, touch=False)
     failed = store.create(name="beta-sync")
     failed.status = "failed"
     failed.options.src = r"R:\music"
     failed.updated_at = "2026-12-22T12:00:00+08:00"
+    store.save(failed, touch=False)
     active = store.create(name="gamma-work")
     active.options.src = r"R:\docs"
     active.updated_at = "2026-12-22T09:00:00+08:00"
+    store.save(active, touch=False)
 
     sessions = store.list_sessions()
     assert status_category(done) == "completed"

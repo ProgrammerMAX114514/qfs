@@ -354,8 +354,9 @@ class SessionStore:
         self.save(session)
         return session
 
-    def save(self, session: Session) -> None:
-        session.updated_at = now_iso()
+    def save(self, session: Session, *, touch: bool = True) -> None:
+        if touch:
+            session.updated_at = now_iso()
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         target = self._path(session.id)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:6]}.tmp")
