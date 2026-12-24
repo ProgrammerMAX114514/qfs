@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 import qfs.sync as sync_module
-from qfs.errors import CancelledError, PlanError, TransferError
+from qfs.errors import CancelledError, PlanError, TransferError, UsageError
 from qfs.exclude import ExcludeRules
 from qfs.output import ColorMode, Console
 from qfs.sync import sync_roots
@@ -179,6 +179,125 @@ def test_type_conflict_dir_over_file_force_replaces_with_dir(tmp_path) -> None:
     assert (dst / "node" / "child.txt").read_bytes() == b"child"
     quarantine = dst / ".qfs" / "quarantine"
     assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_no_quarantine_deletes_conflict_tree_directly(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "node", b"new file")
+    write_file(dst, "node/a.txt", b"a")
+    write_file(dst, "node/sub/b.txt", b"b")
+    rules = ExcludeRules(())
+    result = _sync(
+        src,
+        dst,
+        rules,
+        delete=True,
+        force=True,
+        no_quarantine=True,
+        yes=True,
+        retries=0,
+    )
+    assert result.exit_code == 0
+    assert (dst / "node").is_file()
+    assert (dst / "node").read_bytes() == b"new file"
+    quarantine = dst / ".qfs" / "quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_no_quarantine_dir_over_file_replaces_without_quarantine(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "node/child.txt", b"child")
+    write_file(dst, "node", b"old file")
+    rules = ExcludeRules(())
+    result = _sync(
+        src,
+        dst,
+        rules,
+        delete=True,
+        force=True,
+        no_quarantine=True,
+        yes=True,
+        retries=0,
+    )
+    assert result.exit_code == 0
+    assert (dst / "node").is_dir()
+    assert (dst / "node" / "child.txt").read_bytes() == b"child"
+    quarantine = dst / ".qfs" / "quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_no_quarantine_requires_delete_and_force(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "a.txt", b"a")
+    rules = ExcludeRules(())
+    with pytest.raises(UsageError):
+        _sync(src, dst, rules, no_quarantine=True, yes=True)
+    with pytest.raises(UsageError):
+        _sync(src, dst, rules, delete=True, no_quarantine=True, yes=True)
+    with pytest.raises(UsageError):
+        _sync(src, dst, rules, force=True, no_quarantine=True, yes=True)
+
+
+def test_no_quarantine_keeps_excluded_conflict_content(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "node", b"new file")
+    write_file(dst, "node/keep.keep", b"excluded")
+    rules = ExcludeRules(("*.keep",))
+    with pytest.raises(PlanError):
+        _sync(
+            src,
+            dst,
+            rules,
+            delete=True,
+            force=True,
+            no_quarantine=True,
+            yes=True,
+            retries=0,
+        )
+    assert (dst / "node" / "keep.keep").read_bytes() == b"excluded"
+
+
+def test_no_quarantine_confirmation_warns_unrecoverable(tmp_path) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    write_file(src, "node", b"new file")
+    write_file(dst, "node/old.txt", b"old")
+    rules = ExcludeRules(())
+    messages: list[str] = []
+
+    def decline(message: str) -> bool:
+        messages.append(message)
+        return False
+
+    with pytest.raises(CancelledError):
+        _sync(
+            src,
+            dst,
+            rules,
+            delete=True,
+            force=True,
+            no_quarantine=True,
+            confirm=decline,
+            retries=0,
+        )
+    assert messages
+    assert "直接删除 1 个路径类型冲突项" in messages[0]
+    assert "不会保留隔离副本" in messages[0]
+    assert (dst / "node" / "old.txt").read_bytes() == b"old"
 
 
 def test_transfer_failure_skips_mirror_delete_and_keeps_extra(tmp_path, monkeypatch) -> None:

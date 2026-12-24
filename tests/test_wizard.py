@@ -153,6 +153,7 @@ def test_options_effective_simple_ignores_advanced_and_advanced_uses_all() -> No
         excludes=["*.tmp"],
         delete=True,
         force=True,
+        no_quarantine=True,
         rehash=True,
         no_resume=True,
         jobs=4,
@@ -174,6 +175,7 @@ def test_options_effective_simple_ignores_advanced_and_advanced_uses_all() -> No
     advanced = opts.effective(MODE_ADVANCED)
     assert advanced.delete is True
     assert advanced.force is True
+    assert advanced.no_quarantine is True
     assert advanced.rehash is True
     assert advanced.no_resume is True
     assert advanced.jobs == 4
@@ -181,6 +183,7 @@ def test_options_effective_simple_ignores_advanced_and_advanced_uses_all() -> No
     assert advanced.dry_run is True
     assert advanced.yes is True
     advanced_sync = opts.to_sync_options(MODE_ADVANCED)
+    assert advanced_sync.no_quarantine is True
     assert advanced_sync.resume is False
     assert advanced_sync.jobs == 4
     assert advanced_sync.retries == 7
@@ -430,16 +433,20 @@ def _preview_lines(prepared) -> list[str]:
         prepared.plan,
         delete=prepared.options.delete,
         obstacles=prepared.obstacles,
+        no_quarantine=prepared.options.no_quarantine,
     )
     return lines
 
 
 async def _wait_screen(app: WizardApp, pilot, screen_type: type) -> None:
-    for _ in range(80):
-        if isinstance(app.screen, screen_type):
+    for _ in range(120):
+        if isinstance(app.screen, screen_type) and app.screen.is_mounted:
+            await pilot.pause()
             return
         await pilot.pause()
-    raise AssertionError(f"expected {screen_type.__name__}, got {type(app.screen).__name__}")
+    raise AssertionError(
+        f"expected {screen_type.__name__}, got {type(app.screen).__name__}"
+    )
 
 
 def test_preview_confirmations_for_new_and_destructive_plans(tmp_path) -> None:
@@ -694,6 +701,89 @@ def test_session_rename_modal_validates_and_persists(tmp_path) -> None:
             await pilot.pause()
             assert isinstance(app.screen, SessionListScreen)
             assert store.get(first.id).name == "gamma-archive"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def test_preview_no_quarantine_confirmation_and_execution(tmp_path) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "node").write_bytes(b"new file")
+    (dst / "node").mkdir()
+    (dst / "node" / "old.txt").write_bytes(b"old")
+    prepared = prepare_sync(
+        src,
+        dst,
+        ExcludeRules(()),
+        SyncOptions(delete=True, force=True, no_quarantine=True),
+        emit=lambda _line: None,
+    )
+    assert prepared.validation_error is None
+    session = store.create(name="purge-conflict", mode=MODE_ADVANCED)
+    session.options.src = str(src)
+    session.options.dst = str(dst)
+    session.options.delete = True
+    session.options.force = True
+    session.options.no_quarantine = True
+    store.save(session)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            app.switch_screen(
+                PreviewScreen(session, prepared, _preview_lines(prepared))
+            )
+            await pilot.pause()
+            await pilot.pause()
+            await pilot.click("#preview-start")
+            await pilot.pause()
+            assert isinstance(app.screen, ConfirmModal)
+            assert "直接删除类型冲突项：1 个" in app.screen._message
+            assert "不会保留隔离副本" in app.screen._message
+            await pilot.click("#modal-yes")
+            await pilot.pause()
+            await _wait_screen(app, pilot, ResultScreen)
+            assert (dst / "node").is_file()
+            assert (dst / "node").read_bytes() == b"new file"
+            quarantine = dst / ".qfs" / "quarantine"
+            assert not quarantine.exists() or not any(quarantine.iterdir())
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def test_config_no_quarantine_requires_delete_and_force(tmp_path) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+    session = store.create(name="cfg-check", mode=MODE_ADVANCED)
+    session.options.src = str(tmp_path / "src")
+    session.options.dst = str(tmp_path / "dst")
+    store.save(session)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.pause()
+            app.switch_screen(ConfigScreen(session))
+            await pilot.pause()
+            await pilot.pause()
+            box = app.screen.query_one("#opt-no-quarantine", WizardCheckbox)
+            box.value = True
+            await pilot.pause()
+            await pilot.click("#cfg-next")
+            await pilot.pause()
+            error = app.screen.query_one("#cfg-error", Label)
+            assert "--no-quarantine" in str(error.content)
 
     try:
         asyncio.run(scenario())

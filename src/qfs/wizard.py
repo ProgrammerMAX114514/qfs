@@ -655,9 +655,17 @@ class ConfigScreen(WizardScreen):
                             id="opt-delete",
                         )
                         yield WizardCheckbox(
-                            tr("强制隔离类型冲突障碍（--force，需先启用 --delete）"),
+                            tr("允许处理类型冲突障碍（--force，需先启用 --delete）"),
                             value=opts.force,
                             id="opt-force",
+                        )
+                        yield WizardCheckbox(
+                            tr(
+                                "不隔离冲突项：直接删除且不可恢复"
+                                "（--no-quarantine，需 --delete 与 --force）"
+                            ),
+                            value=opts.no_quarantine,
+                            id="opt-no-quarantine",
                         )
                         yield WizardCheckbox(
                             tr("忽略缓存，强制重算全部哈希（--rehash）"),
@@ -775,6 +783,7 @@ class ConfigScreen(WizardScreen):
         mapping = {
             "opt-delete": "delete",
             "opt-force": "force",
+            "opt-no-quarantine": "no_quarantine",
             "opt-rehash": "rehash",
             "opt-no-resume": "no_resume",
             "opt-dry-run": "dry_run",
@@ -841,6 +850,9 @@ class ConfigScreen(WizardScreen):
         ]
         opts.delete = self.query_one("#opt-delete", Checkbox).value
         opts.force = self.query_one("#opt-force", Checkbox).value
+        opts.no_quarantine = self.query_one(
+            "#opt-no-quarantine", Checkbox
+        ).value
         opts.rehash = self.query_one("#opt-rehash", Checkbox).value
         opts.no_resume = self.query_one(
             "#opt-no-resume", Checkbox
@@ -854,6 +866,14 @@ class ConfigScreen(WizardScreen):
         if self._session.mode == MODE_ADVANCED:
             if opts.force and not opts.delete:
                 error = tr("--force 只能与 --delete 一起使用。")
+            if (
+                error is None
+                and opts.no_quarantine
+                and not (opts.delete and opts.force)
+            ):
+                error = tr(
+                    "--no-quarantine 需要与 --delete --force 一起使用。"
+                )
             if error is None and jobs_raw:
                 if not jobs_raw.isdigit() or int(jobs_raw) < 1:
                     error = tr("并行上限必须是正整数，或留空表示自动。")
@@ -1243,6 +1263,7 @@ class PrepareScreen(WizardScreen):
             prepared.plan,
             delete=prepared.options.delete,
             obstacles=prepared.obstacles,
+            no_quarantine=prepared.options.no_quarantine,
         )
         if self._auto_execute:
             if prepared.validation_error is None:
@@ -1512,15 +1533,29 @@ class PreviewScreen(WizardScreen):
                 ).format(files=delete_files, dirs=delete_dirs)
             )
         if obstacles:
-            lines.append(
-                "  - "
-                + tr("隔离类型冲突障碍：{count} 个").format(
-                    count=obstacles
+            if self._prepared.options.no_quarantine:
+                lines.append(
+                    "  - "
+                    + tr(
+                        "直接删除类型冲突项：{count} 个（不隔离，无隔离副本）"
+                    ).format(count=obstacles)
                 )
-            )
+            else:
+                lines.append(
+                    "  - "
+                    + tr("隔离类型冲突障碍：{count} 个").format(
+                        count=obstacles
+                    )
+                )
         lines.append(
             tr("警告：被替换、删除或隔离的文件将永远无法恢复。")
         )
+        if self._prepared.options.no_quarantine and obstacles:
+            lines.append(
+                tr(
+                    "直接删除的冲突项不会保留隔离副本，删除后永远无法恢复。"
+                )
+            )
         return "\n".join(lines), True
 
     def _start(self) -> None:
@@ -1575,10 +1610,20 @@ class PreviewScreen(WizardScreen):
                 "重新生成计划后会立即开始执行；目标端多余项将被删除、"
                 "冲突障碍将被隔离，被替换、删除或隔离的文件将永远无法恢复。"
             )
+            if not self._session.options.no_quarantine
+            else tr(
+                "重新生成计划后会立即开始执行；目标端多余项将被删除、"
+                "冲突项将被直接删除且不保留隔离副本，"
+                "被替换或删除的文件将永远无法恢复。"
+            )
         )
         self.app.push_screen(
             ConfirmModal(
-                title=tr("启用删除与强制隔离并执行"),
+                title=(
+                    tr("启用删除并直接删除冲突项")
+                    if self._session.options.no_quarantine
+                    else tr("启用删除与强制隔离并执行")
+                ),
                 message="\n".join(lines),
                 confirm_label=tr("启用并执行"),
                 cancel_label=tr("取消"),

@@ -99,6 +99,7 @@ class SyncResult:
 class SyncOptions:
     delete: bool = False
     force: bool = False
+    no_quarantine: bool = False
     dry_run: bool = False
     yes: bool = False
     rehash: bool = False
@@ -146,6 +147,7 @@ def emit_plan(
     *,
     delete: bool,
     obstacles: list[Conflict],
+    no_quarantine: bool = False,
 ) -> None:
     new_count = sum(1 for item in plan.transfers if not item.overwrite)
     replace_count = len(plan.transfers) - new_count
@@ -169,11 +171,18 @@ def emit_plan(
             )
         )
     if obstacles:
-        lines.append(
-            tr("  隔离障碍：{count} 个（已由 --delete --force 授权）").format(
-                count=len(obstacles)
+        if no_quarantine:
+            lines.append(
+                tr(
+                    "  直接删除冲突项：{count} 个（--no-quarantine，不保留隔离副本）"
+                ).format(count=len(obstacles))
             )
-        )
+        else:
+            lines.append(
+                tr(
+                    "  隔离障碍：{count} 个（已由 --delete --force 授权）"
+                ).format(count=len(obstacles))
+            )
         lines.extend(_sample([format_conflict(c) for c in obstacles]))
     if plan.conflicts and not obstacles:
         lines.append(
@@ -213,13 +222,28 @@ def emit_plan(
 def _confirm_message(
     plan: SyncPlan,
     obstacles: list[Conflict],
+    *,
+    no_quarantine: bool = False,
 ) -> str:
     lines = [tr("即将执行删除或清除障碍，操作不可撤销：")]
     if obstacles:
-        lines.append(
-            tr("  - 隔离 {count} 个路径类型障碍").format(count=len(obstacles))
-        )
+        if no_quarantine:
+            lines.append(
+                tr(
+                    "  - 直接删除 {count} 个路径类型冲突项（不隔离，无法恢复）"
+                ).format(count=len(obstacles))
+            )
+        else:
+            lines.append(
+                tr("  - 隔离 {count} 个路径类型障碍").format(
+                    count=len(obstacles)
+                )
+            )
         lines.extend(_sample([format_conflict(c) for c in obstacles], 5))
+    if no_quarantine and obstacles:
+        lines.append(
+            tr("警告：直接删除的冲突项不会保留隔离副本，删除后永远无法恢复。")
+        )
     if plan.delete_files:
         lines.append(
             tr("  - 删除 {count} 个多余文件，{size}").format(
@@ -450,6 +474,99 @@ def _quarantine_obstacles(
     return run_dir, records
 
 
+def _delete_obstacle_tree(
+    dst_root: Path,
+    rel_path: str,
+    dst_snapshot: HashSnapshot,
+    allowed_keys: set[str],
+) -> None:
+    raw = api_path(fs_join(dst_root, rel_path))
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return
+    key = make_path_key(rel_path)
+    entry = dst_snapshot.entries.get(key)
+    if (
+        _stat_is_reparse(st)
+        or key not in allowed_keys
+        or entry is None
+    ):
+        raise PlanError(
+            tr(
+                "冲突项包含链接、特殊项、计划外内容或类型已变化，"
+                "不能直接删除：{path}"
+            ).format(path=rel_path)
+        )
+    if stat.S_ISDIR(st.st_mode):
+        if entry.kind is not EntryKind.DIR:
+            raise PlanError(
+                tr(
+                    "冲突项包含链接、特殊项、计划外内容或类型已变化，"
+                    "不能直接删除：{path}"
+                ).format(path=rel_path)
+            )
+        with os.scandir(raw) as iterator:
+            names = [child.name for child in iterator]
+        for name in names:
+            _delete_obstacle_tree(
+                dst_root, f"{rel_path}/{name}", dst_snapshot, allowed_keys
+            )
+        try:
+            os.rmdir(raw)
+        except FileNotFoundError:
+            return
+    elif stat.S_ISREG(st.st_mode):
+        if entry.kind is not EntryKind.FILE:
+            raise PlanError(
+                tr(
+                    "冲突项包含链接、特殊项、计划外内容或类型已变化，"
+                    "不能直接删除：{path}"
+                ).format(path=rel_path)
+            )
+        try:
+            os.unlink(raw)
+        except FileNotFoundError:
+            return
+    else:
+        raise PlanError(
+            tr(
+                "冲突项包含链接、特殊项、计划外内容或类型已变化，"
+                "不能直接删除：{path}"
+            ).format(path=rel_path)
+        )
+
+
+def _delete_obstacles(
+    dst_root: Path,
+    dst_snapshot: HashSnapshot,
+    obstacles: list[Conflict],
+) -> int:
+    if not obstacles:
+        return 0
+    allowed_keys = _obstacle_keys(dst_snapshot, obstacles)
+    ordered = sorted(obstacles, key=lambda conflict: conflict.rel_path)
+    for conflict in ordered:
+        dst_entry = dst_snapshot.entries.get(conflict.path_key)
+        if dst_entry is None:
+            raise PlanError(
+                tr("冲突目标已不存在：{path}").format(
+                    path=conflict.rel_path
+                )
+            )
+        try:
+            _delete_obstacle_tree(
+                dst_root, dst_entry.rel_path, dst_snapshot, allowed_keys
+            )
+        except OSError as exc:
+            raise PlanError(
+                tr("直接删除冲突项失败：{path}：{exc}").format(
+                    path=dst_entry.rel_path, exc=exc
+                )
+            ) from exc
+    return len(ordered)
+
+
 def _create_directories(
     dst_root: Path,
     entries: list[Entry],
@@ -633,6 +750,8 @@ def merge_mkdir_lists(plan: SyncPlan, src_snapshot: HashSnapshot, obstacles: lis
 def validate_sync_options(options: SyncOptions) -> None:
     if options.force and not options.delete:
         raise UsageError(tr("--force 只能与 --delete 一起使用。"))
+    if options.no_quarantine and not (options.delete and options.force):
+        raise UsageError(tr("--no-quarantine 需要与 --delete --force 一起使用。"))
     if options.retries < 0:
         raise UsageError(tr("--retries 不能为负数。"))
 
@@ -844,6 +963,7 @@ def sync_roots(
     *,
     delete: bool = False,
     force: bool = False,
+    no_quarantine: bool = False,
     dry_run: bool = False,
     yes: bool = False,
     rehash: bool = False,
@@ -858,6 +978,7 @@ def sync_roots(
     options = SyncOptions(
         delete=delete,
         force=force,
+        no_quarantine=no_quarantine,
         dry_run=dry_run,
         yes=yes,
         rehash=rehash,
@@ -889,6 +1010,7 @@ def sync_roots(
             prepared.plan,
             delete=options.delete,
             obstacles=prepared.obstacles,
+            no_quarantine=options.no_quarantine,
         )
         if options.dry_run:
             emit(tr("干跑结束：未写入目标文件，未执行删除或隔离。"))
@@ -899,7 +1021,13 @@ def sync_roots(
                 raise PlanError(
                     tr("此操作需要删除确认；非交互环境请显式加 --yes。")
                 )
-            if not confirm(_confirm_message(prepared.plan, prepared.obstacles)):
+            if not confirm(
+                _confirm_message(
+                    prepared.plan,
+                    prepared.obstacles,
+                    no_quarantine=options.no_quarantine,
+                )
+            ):
                 raise CancelledError(tr("已取消删除；未修改目标。"))
         return execute_prepared_locked(prepared, emit=emit, console=console)
 
@@ -948,13 +1076,26 @@ def execute_prepared_locked(
     records: list[QuarantineRecord] = []
     quarantine_remove_keys: set[str] = set()
     if obstacles:
-        run_dir, records = _quarantine_obstacles(dst, dst_snapshot, obstacles)
-        quarantine_remove_keys = _obstacle_keys(dst_snapshot, obstacles)
-        emit(
-            tr("  已隔离 {count} 个障碍到：{run_dir}").format(
-                count=len(records), run_dir=run_dir
+        if options.no_quarantine:
+            deleted_obstacles = _delete_obstacles(
+                dst, dst_snapshot, obstacles
             )
-        )
+            quarantine_remove_keys = _obstacle_keys(dst_snapshot, obstacles)
+            emit(
+                tr("  已直接删除 {count} 个冲突项（未隔离）").format(
+                    count=deleted_obstacles
+                )
+            )
+        else:
+            run_dir, records = _quarantine_obstacles(
+                dst, dst_snapshot, obstacles
+            )
+            quarantine_remove_keys = _obstacle_keys(dst_snapshot, obstacles)
+            emit(
+                tr("  已隔离 {count} 个障碍到：{run_dir}").format(
+                    count=len(records), run_dir=run_dir
+                )
+            )
 
     active_keys = {job_key_for(item.entry) for item in plan.transfers}
     cleanup_orphan_partials(dst, active_keys)

@@ -228,7 +228,14 @@ def build_parser(
     sync.add_argument(
         "--force",
         action="store_true",
-        help=tr("与 --delete 连用，允许隔离可完整移除的类型冲突障碍"),
+        help=tr("与 --delete 连用，允许处理可完整移除的类型冲突障碍"),
+    )
+    sync.add_argument(
+        "--no-quarantine",
+        action="store_true",
+        help=tr(
+            "与 --delete --force 连用，直接删除冲突项而不保留隔离副本"
+        ),
     )
     sync.add_argument("--yes", action="store_true", help=tr("跳过删除交互确认"))
     sync.add_argument(
@@ -463,6 +470,8 @@ def _ask_confirmation(console: Console, message: str) -> bool:
 def _command_sync(args: argparse.Namespace, console: Console) -> int:
     if args.force and not args.delete:
         raise UsageError(tr("--force 只能与 --delete 一起使用。"))
+    if args.no_quarantine and not (args.delete and args.force):
+        raise UsageError(tr("--no-quarantine 需要与 --delete --force 一起使用。"))
     rules = ExcludeRules(tuple(args.exclude))
     confirm = None
     if not args.yes and console.is_in_tty():
@@ -476,6 +485,7 @@ def _command_sync(args: argparse.Namespace, console: Console) -> int:
         rules,
         delete=args.delete,
         force=args.force,
+        no_quarantine=args.no_quarantine,
         dry_run=args.dry_run,
         yes=args.yes,
         rehash=args.rehash,
