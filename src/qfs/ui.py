@@ -312,7 +312,7 @@ def _help_lines(snapshot: TransferSnapshot, width: int) -> list[Text]:
     add(tr("  自动   "), tr("依据吞吐、系统 CPU/内存和磁盘活动时间调整并发"))
     add(
         tr("  全速   "),
-        tr("不启用 CPU、内存与磁盘活动保护，达到无显著增益的并发即停止增加"),
+        tr("不启用 CPU、内存与磁盘活动保护，逐级增加并发直至上限或队列清空"),
     )
     add(tr("  中/低速"), tr("按实测峰值速率的比例整体限速，并按档位减少并发"))
     peak = (

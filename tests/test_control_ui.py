@@ -212,7 +212,6 @@ def test_control_calibration_modes_and_rate_caps() -> None:
         clock=lambda: clock[0],
         load_provider=lambda: (None, None, None),
         window_seconds=0.5,
-        probe_windows=2,
     )
     pool = FakePool()
     control.attach_pool(pool)
@@ -228,30 +227,30 @@ def test_control_calibration_modes_and_rate_caps() -> None:
 
     advance(1.0, 100)  # warm-up
     assert control.status().calibrating is True
-    advance(2.0, 200)  # begin probe target 2
+    assert pool.target == 1
+    advance(2.0, 200)
     assert pool.target == 2
-    advance(3.0, 300)
-    advance(4.0, 300)  # probe succeeds
-    assert control.status().calibrating is True
-    advance(5.0, 300)  # begin probe target 3
+    advance(3.0, 200)  # flat throughput must not stop the ramp
     assert pool.target == 3
-    advance(6.0, 200)
-    advance(7.0, 200)  # no significant gain: revert and finish
+    advance(4.0, 200)
+    assert pool.target == 4
+    assert control.status().calibrating is True
+    advance(5.0, 200)  # reached maximum: finish calibration
     status = control.status()
     assert status.calibrating is False
-    assert status.peak_workers == 2
-    assert pool.target == 2
+    assert status.peak_workers == 4
+    assert pool.target == 4
     assert status.peak_rate is not None and status.peak_rate > 0
 
     control.cycle_mode()  # FULL
     assert control.status().mode is SpeedMode.FULL
-    assert pool.target == 2
+    assert pool.target == 4
     assert control.status().rate_limit is None
 
     control.cycle_mode()  # MEDIUM
     status = control.status()
     assert status.mode is SpeedMode.MEDIUM
-    assert pool.target == 1
+    assert pool.target == 2
     assert status.rate_limit == pytest.approx(status.peak_rate * 0.5)
 
     control.cycle_mode()  # LOW
@@ -262,25 +261,25 @@ def test_control_calibration_modes_and_rate_caps() -> None:
 
     control.cycle_mode()  # AUTO
     assert control.status().mode is SpeedMode.AUTO
-    assert pool.target == 2
+    assert pool.target == 4
     assert control.status().rate_limit is None
 
     # AUTO backs off on sustained disk activity and recovers gradually.
-    advance(8.0, 100, load=(10.0, 0.5, 95.0))
-    assert pool.target == 2
-    advance(9.0, 100, load=(10.0, 0.5, 95.0))
-    assert pool.target == 1
-    advance(10.0, 100, load=(10.0, 0.5, 20.0))
-    advance(11.0, 100, load=(10.0, 0.5, 20.0))
-    assert pool.target == 2
+    advance(6.0, 100, load=(10.0, 0.5, 95.0))
+    assert pool.target == 4
+    advance(7.0, 100, load=(10.0, 0.5, 95.0))
+    assert pool.target == 3
+    advance(8.0, 100, load=(10.0, 0.5, 20.0))
+    advance(9.0, 100, load=(10.0, 0.5, 20.0))
+    assert pool.target == 4
 
     # FULL ignores CPU, memory, and disk guards.
     control.cycle_mode()  # FULL
-    assert pool.target == 2
+    assert pool.target == 4
     for index in range(2):
-        advance(12.0 + index, 100, load=(99.0, 0.05, 99.0))
+        advance(10.0 + index, 100, load=(99.0, 0.05, 99.0))
     assert control.status().mode is SpeedMode.FULL
-    assert pool.target == 2
+    assert pool.target == 4
     control.end_file(token)
 
 

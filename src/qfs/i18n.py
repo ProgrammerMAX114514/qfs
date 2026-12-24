@@ -1341,10 +1341,10 @@ def _load_catalog() -> None:
         hk="依據輸送量、系統 CPU/記憶體和磁碟活動時間調整並行數",
     )
     _register(
-        "不启用 CPU、内存与磁盘活动保护，达到无显著增益的并发即停止增加",
-        en="Disables CPU, memory, and disk activity protection; stops increasing concurrency once adding workers yields no significant gain",
-        tw="不啟用 CPU、記憶體與磁碟活動保護，達到無顯著增益的並行數即停止增加",
-        hk="不啟用 CPU、記憶體與磁碟活動保護，達到無顯著增益的並行數即停止增加",
+        "不启用 CPU、内存与磁盘活动保护，逐级增加并发直至上限或队列清空",
+        en="Disables CPU, memory, and disk activity protection; ramps concurrency step by step up to the limit or until the queue is empty",
+        tw="不啟用 CPU、記憶體與磁碟活動保護，逐級增加並行數直至上限或佇列清空",
+        hk="不啟用 CPU、記憶體與磁碟活動保護，逐級增加並行數直至上限或佇列清空",
     )
     _register(
         "按实测峰值速率的比例整体限速，并按档位减少并发",
