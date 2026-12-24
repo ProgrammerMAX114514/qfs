@@ -21,6 +21,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -295,6 +296,65 @@ class ConfirmModal(ModalScreen[bool]):
 
     def action_cancel(self) -> None:
         self.dismiss(False)
+
+
+class RenameSessionModal(ModalScreen[str | None]):
+    """Prompt for a new session name and validate it before dismissing."""
+
+    BINDINGS = [Binding("escape", "cancel", "取消", show=False)]
+
+    def __init__(
+        self,
+        current_name: str,
+        validator: Callable[[str], str | None],
+    ) -> None:
+        super().__init__()
+        self._current_name = current_name
+        self._validator = validator
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box"):
+            yield Static(tr("重命名会话"), classes="wizard-title")
+            yield Label(tr("会话名称"), classes="field-label")
+            yield Input(
+                value=self._current_name,
+                placeholder=tr("输入新的会话名称"),
+                id="rename-input",
+            )
+            yield Label("", id="rename-error", classes="error", markup=False)
+            with Horizontal(classes="modal-actions"):
+                yield Button(tr("取消"), id="rename-cancel")
+                yield Button(
+                    tr("保存名称"), id="rename-save", variant="primary"
+                )
+
+    def on_mount(self) -> None:
+        field = self.query_one("#rename-input", Input)
+        field.focus()
+        field.cursor_position = len(field.value)
+
+    def _submit(self) -> None:
+        name = self.query_one("#rename-input", Input).value
+        error = self._validator(name)
+        if error is not None:
+            self.query_one("#rename-error", Label).update(error)
+            return
+        self.dismiss(name.strip())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "rename-input":
+            event.stop()
+            self._submit()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "rename-save":
+            self._submit()
+        elif event.button.id == "rename-cancel":
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class WizardScreen(Screen):
@@ -595,9 +655,17 @@ class ConfigScreen(WizardScreen):
                             id="opt-delete",
                         )
                         yield WizardCheckbox(
-                            tr("强制隔离类型冲突障碍（--force，需先启用 --delete）"),
+                            tr("允许处理类型冲突障碍（--force，需先启用 --delete）"),
                             value=opts.force,
                             id="opt-force",
+                        )
+                        yield WizardCheckbox(
+                            tr(
+                                "不隔离冲突项：直接删除且不可恢复"
+                                "（--no-quarantine，需 --delete 与 --force）"
+                            ),
+                            value=opts.no_quarantine,
+                            id="opt-no-quarantine",
                         )
                         yield WizardCheckbox(
                             tr("忽略缓存，强制重算全部哈希（--rehash）"),
@@ -715,6 +783,7 @@ class ConfigScreen(WizardScreen):
         mapping = {
             "opt-delete": "delete",
             "opt-force": "force",
+            "opt-no-quarantine": "no_quarantine",
             "opt-rehash": "rehash",
             "opt-no-resume": "no_resume",
             "opt-dry-run": "dry_run",
@@ -781,6 +850,9 @@ class ConfigScreen(WizardScreen):
         ]
         opts.delete = self.query_one("#opt-delete", Checkbox).value
         opts.force = self.query_one("#opt-force", Checkbox).value
+        opts.no_quarantine = self.query_one(
+            "#opt-no-quarantine", Checkbox
+        ).value
         opts.rehash = self.query_one("#opt-rehash", Checkbox).value
         opts.no_resume = self.query_one(
             "#opt-no-resume", Checkbox
@@ -794,6 +866,14 @@ class ConfigScreen(WizardScreen):
         if self._session.mode == MODE_ADVANCED:
             if opts.force and not opts.delete:
                 error = tr("--force 只能与 --delete 一起使用。")
+            if (
+                error is None
+                and opts.no_quarantine
+                and not (opts.delete and opts.force)
+            ):
+                error = tr(
+                    "--no-quarantine 需要与 --delete --force 一起使用。"
+                )
             if error is None and jobs_raw:
                 if not jobs_raw.isdigit() or int(jobs_raw) < 1:
                     error = tr("并行上限必须是正整数，或留空表示自动。")
@@ -1183,6 +1263,7 @@ class PrepareScreen(WizardScreen):
             prepared.plan,
             delete=prepared.options.delete,
             obstacles=prepared.obstacles,
+            no_quarantine=prepared.options.no_quarantine,
         )
         if self._auto_execute:
             if prepared.validation_error is None:
@@ -1452,15 +1533,29 @@ class PreviewScreen(WizardScreen):
                 ).format(files=delete_files, dirs=delete_dirs)
             )
         if obstacles:
-            lines.append(
-                "  - "
-                + tr("隔离类型冲突障碍：{count} 个").format(
-                    count=obstacles
+            if self._prepared.options.no_quarantine:
+                lines.append(
+                    "  - "
+                    + tr(
+                        "直接删除类型冲突项：{count} 个（不隔离，无隔离副本）"
+                    ).format(count=obstacles)
                 )
-            )
+            else:
+                lines.append(
+                    "  - "
+                    + tr("隔离类型冲突障碍：{count} 个").format(
+                        count=obstacles
+                    )
+                )
         lines.append(
             tr("警告：被替换、删除或隔离的文件将永远无法恢复。")
         )
+        if self._prepared.options.no_quarantine and obstacles:
+            lines.append(
+                tr(
+                    "直接删除的冲突项不会保留隔离副本，删除后永远无法恢复。"
+                )
+            )
         return "\n".join(lines), True
 
     def _start(self) -> None:
@@ -1515,10 +1610,20 @@ class PreviewScreen(WizardScreen):
                 "重新生成计划后会立即开始执行；目标端多余项将被删除、"
                 "冲突障碍将被隔离，被替换、删除或隔离的文件将永远无法恢复。"
             )
+            if not self._session.options.no_quarantine
+            else tr(
+                "重新生成计划后会立即开始执行；目标端多余项将被删除、"
+                "冲突项将被直接删除且不保留隔离副本，"
+                "被替换或删除的文件将永远无法恢复。"
+            )
         )
         self.app.push_screen(
             ConfirmModal(
-                title=tr("启用删除与强制隔离并执行"),
+                title=(
+                    tr("启用删除并直接删除冲突项")
+                    if self._session.options.no_quarantine
+                    else tr("启用删除与强制隔离并执行")
+                ),
                 message="\n".join(lines),
                 confirm_label=tr("启用并执行"),
                 cancel_label=tr("取消"),
@@ -2016,6 +2121,7 @@ class TooSmallScreen(WizardScreen):
 class SessionListScreen(WizardScreen):
     BINDINGS = [
         Binding("ctrl+f", "focus_search", "搜索", show=False),
+        Binding("f2", "rename", "重命名", show=False),
         Binding("escape", "back", "返回", show=False),
     ]
 
@@ -2068,6 +2174,7 @@ class SessionListScreen(WizardScreen):
             )
             with Horizontal(classes="actions"):
                 yield Button(tr("打开/复用"), id="session-open", variant="primary")
+                yield Button(tr("重命名"), id="session-rename")
                 yield Button(tr("新建会话"), id="session-new")
                 yield Button(tr("删除"), id="session-delete", variant="error")
                 yield Button(tr("返回"), id="session-back")
@@ -2089,7 +2196,7 @@ class SessionListScreen(WizardScreen):
     def _current_search(self) -> str:
         return self._query
 
-    def _refresh(self) -> None:
+    def _refresh(self, select_id: str | None = None) -> None:
         table = self.query_one("#session-table", DataTable)
         sessions = self.app.store.list_sessions()
         self._visible = filter_and_sort_sessions(
@@ -2114,7 +2221,13 @@ class SessionListScreen(WizardScreen):
                 key=session.id,
             )
         if self._visible:
-            table.move_cursor(row=0)
+            row = 0
+            if select_id is not None:
+                for index, session in enumerate(self._visible):
+                    if session.id == select_id:
+                        row = index
+                        break
+            table.move_cursor(row=row)
         table.refresh()
 
     def _selected_session(self) -> Session | None:
@@ -2132,6 +2245,63 @@ class SessionListScreen(WizardScreen):
             self.app.notify(tr("请先选择一个会话。"), severity="warning")
             return
         self.app.open_session(session)
+
+    def _rename_selected(self) -> None:
+        session = self._selected_session()
+        if session is None:
+            self.app.notify(tr("请先选择一个会话。"), severity="warning")
+            return
+        existing = self.app.store.list_sessions()
+
+        def validate(name: str) -> str | None:
+            return validate_session_name(
+                name, existing=existing, exclude_id=session.id
+            )
+
+        self.app.push_screen(
+            RenameSessionModal(session.name, validate),
+            callback=lambda new_name: self._after_rename(
+                new_name, session.id
+            ),
+        )
+
+    def _after_rename(
+        self, new_name: str | None, session_id: str
+    ) -> None:
+        if new_name is None:
+            return
+        session = self.app.store.get(session_id)
+        if session is None:
+            self._refresh()
+            return
+        error = validate_session_name(
+            new_name,
+            existing=self.app.store.list_sessions(),
+            exclude_id=session_id,
+        )
+        if error is not None:
+            self.app.notify(error, severity="error")
+            return
+        cleaned = new_name.strip()
+        if cleaned == session.name:
+            return
+        session.name = cleaned
+        try:
+            self.app.store.save(session)
+        except OSError as exc:
+            self.app.notify(
+                tr("保存会话失败：{error}").format(error=exc),
+                severity="error",
+            )
+            return
+        current = self.app.current_session
+        if current is not None and current.id == session_id:
+            current.name = cleaned
+        self.app.notify(
+            tr("会话已重命名为“{name}”。").format(name=cleaned),
+            severity="information",
+        )
+        self._refresh(select_id=session_id)
 
     def _delete_selected(self) -> None:
         session = self._selected_session()
@@ -2193,6 +2363,8 @@ class SessionListScreen(WizardScreen):
             self._refresh()
         elif button_id == "session-open":
             self._open_selected()
+        elif button_id == "session-rename":
+            self._rename_selected()
         elif button_id == "session-new":
             self.app.show_new_session()
         elif button_id == "session-delete":
@@ -2219,6 +2391,9 @@ class SessionListScreen(WizardScreen):
 
     def action_focus_search(self) -> None:
         self.query_one("#session-search", Input).focus()
+
+    def action_rename(self) -> None:
+        self._rename_selected()
 
     def action_back(self) -> None:
         self.app.show_home()

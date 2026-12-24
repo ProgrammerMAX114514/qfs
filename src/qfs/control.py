@@ -439,8 +439,6 @@ class TransferControl:
         load_provider: Callable[[], tuple[float | None, float | None, float | None]]
         | None = None,
         window_seconds: float = 0.5,
-        probe_windows: int = 2,
-        calibration_gain: float = 0.05,
         rate_fractions: tuple[float, float] = (0.5, 0.10),
         auto_cpu_high: float = 75.0,
         auto_cpu_low: float = 55.0,
@@ -452,8 +450,6 @@ class TransferControl:
         self._window_seconds = window_seconds
         self._maximum = max(1, int(maximum))
         self._target = max(1, min(int(initial), self._maximum))
-        self._probe_windows = max(1, int(probe_windows))
-        self._calibration_gain = float(calibration_gain)
         self._medium_fraction, self._low_fraction = rate_fractions
         self._auto_cpu_high = auto_cpu_high
         self._auto_cpu_low = auto_cpu_low
@@ -504,7 +500,6 @@ class TransferControl:
         self._best_workers: int | None = None
         self._peak_rate: float | None = None
         self._peak_workers: int | None = None
-        self._probe: dict[str, float] | None = None
         self._high_streak = 0
         self._low_streak = 0
         self._last_disk_percent: float | None = None
@@ -575,14 +570,6 @@ class TransferControl:
             self._target = value
             self._push_target_locked()
 
-    def _abort_probe_locked(self) -> None:
-        probe = self._probe
-        if probe is None:
-            return
-        self._probe = None
-        old = int(probe["old_target"])
-        self._set_target_locked(old)
-
     def _status_locked(self) -> ModeStatus:
         pending = (
             self._mode in (SpeedMode.MEDIUM, SpeedMode.LOW)
@@ -611,7 +598,6 @@ class TransferControl:
             if self._cancelled:
                 return
             if self._pause_state is PauseState.RUNNING:
-                self._abort_probe_locked()
                 if self._active_files == 0:
                     self._pause_state = PauseState.PAUSED
                 else:
@@ -851,7 +837,6 @@ class TransferControl:
         )
         self._baseline_ready = True
         self._calibrating = False
-        self._probe = None
         self._apply_mode_locked()
 
     def tick(
@@ -878,7 +863,6 @@ class TransferControl:
             if self._cancelled:
                 return self._target
             if self._pause_state is not PauseState.RUNNING:
-                self._abort_probe_locked()
                 self._high_streak = 0
                 self._low_streak = 0
                 return self._target
@@ -914,7 +898,6 @@ class TransferControl:
                     self._high_streak = 0
                     self._low_streak = 0
                 if self._high_streak >= 2:
-                    self._abort_probe_locked()
                     new_target = (
                         1 if low_mem else max(1, self._target - 1)
                     )
@@ -943,44 +926,11 @@ class TransferControl:
                         self._peak_rate = self._overall_rate
                 return self._target
 
-            # Calibration ramp: stop as soon as one added worker no longer
-            # improves smoothed throughput by the configured gain.
-            if self._probe is not None:
-                probe = self._probe
-                probe["bytes"] += float(delta)
-                probe["time"] += float(dt)
-                probe["samples"] += 1
-                if probe["samples"] >= self._probe_windows:
-                    post_tp = probe["bytes"] / max(probe["time"], 1e-9)
-                    baseline = probe["base_tp"]
-                    old_target = int(probe["old_target"])
-                    if post_tp >= baseline * (1.0 + self._calibration_gain):
-                        self._best_rate = max(self._best_rate or 0.0, post_tp)
-                        self._best_workers = self._target
-                        self._probe = None
-                        if self._target >= self._maximum:
-                            self._finish_calibration_locked()
-                    else:
-                        self._probe = None
-                        self._set_target_locked(old_target)
-                        self._finish_calibration_locked()
-                return self._target
-
+            # Calibration ramp: increase concurrency one step per window until
+            # the maximum is reached or there is no queued work left.
             self._record_best_locked()
             if self._target >= self._maximum or waiting_count <= 0:
                 self._finish_calibration_locked()
                 return self._target
-
-            window_tp = float(delta) / dt
-            base_tp = max(self._overall_rate, min(window_tp, self._overall_rate * 1.25))
-            old_target = self._target
-            self._target = min(self._maximum, self._target + 1)
-            self._probe = {
-                "old_target": float(old_target),
-                "base_tp": float(base_tp),
-                "bytes": 0.0,
-                "time": 0.0,
-                "samples": 0.0,
-            }
-            self._push_target_locked()
+            self._set_target_locked(self._target + 1)
             return self._target

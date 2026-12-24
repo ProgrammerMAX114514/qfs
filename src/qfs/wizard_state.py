@@ -85,6 +85,7 @@ class SessionOptions:
     excludes: list[str] = field(default_factory=list)
     delete: bool = False
     force: bool = False
+    no_quarantine: bool = False
     rehash: bool = False
     no_resume: bool = False
     jobs: int | None = None
@@ -99,6 +100,7 @@ class SessionOptions:
             "excludes": list(self.excludes),
             "delete": self.delete,
             "force": self.force,
+            "no_quarantine": self.no_quarantine,
             "rehash": self.rehash,
             "no_resume": self.no_resume,
             "jobs": self.jobs,
@@ -126,6 +128,7 @@ class SessionOptions:
             else [],
             delete=bool(data.get("delete", False)),
             force=bool(data.get("force", False)),
+            no_quarantine=bool(data.get("no_quarantine", False)),
             rehash=bool(data.get("rehash", False)),
             no_resume=bool(data.get("no_resume", False)),
             jobs=jobs if jobs and jobs > 0 else None,
@@ -143,6 +146,7 @@ class SessionOptions:
                 excludes=list(self.excludes),
                 delete=self.delete,
                 force=self.force,
+                no_quarantine=self.no_quarantine,
                 rehash=self.rehash,
                 no_resume=self.no_resume,
                 jobs=self.jobs,
@@ -157,6 +161,7 @@ class SessionOptions:
         return SyncOptions(
             delete=opts.delete,
             force=opts.force,
+            no_quarantine=opts.no_quarantine,
             dry_run=opts.dry_run,
             yes=opts.yes,
             rehash=opts.rehash,

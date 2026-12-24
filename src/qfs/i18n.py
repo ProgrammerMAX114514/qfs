@@ -810,6 +810,18 @@ def _load_catalog() -> None:
         hk="  - 隔離 {count} 個路徑類型障礙",
     )
     _register(
+        "  - 直接删除 {count} 个路径类型冲突项（不隔离，无法恢复）",
+        en="  - Directly delete {count} path type conflicts (no quarantine, unrecoverable)",
+        tw="  - 直接刪除 {count} 個路徑類型衝突項目（不隔離，無法復原）",
+        hk="  - 直接刪除 {count} 個路徑類型衝突項目（不隔離，無法復原）",
+    )
+    _register(
+        "警告：直接删除的冲突项不会保留隔离副本，删除后永远无法恢复。",
+        en="Warning: directly deleted conflicts do not keep a quarantine copy and cannot be recovered after deletion.",
+        tw="警告：直接刪除的衝突項目不會保留隔離副本，刪除後永遠無法復原。",
+        hk="警告：直接刪除的衝突項目不會保留隔離副本，刪除後永遠無法復原。",
+    )
+    _register(
         "  - 删除 {count} 个多余文件，{size}",
         en="  - Delete {count} extra files, {size}",
         tw="  - 刪除 {count} 個多餘檔案，{size}",
@@ -1074,6 +1086,30 @@ def _load_catalog() -> None:
         hk="  已隔離 {count} 個障礙到：{run_dir}",
     )
     _register(
+        "  直接删除冲突项：{count} 个（--no-quarantine，不保留隔离副本）",
+        en="  Directly delete conflicts: {count} (--no-quarantine, no quarantine copy kept)",
+        tw="  直接刪除衝突項目：{count} 個（--no-quarantine，不保留隔離副本）",
+        hk="  直接刪除衝突項目：{count} 個（--no-quarantine，不保留隔離副本）",
+    )
+    _register(
+        "  已直接删除 {count} 个冲突项（未隔离）",
+        en="  Directly deleted {count} conflict items (no quarantine)",
+        tw="  已直接刪除 {count} 個衝突項目（未隔離）",
+        hk="  已直接刪除 {count} 個衝突項目（未隔離）",
+    )
+    _register(
+        "冲突项包含链接、特殊项、计划外内容或类型已变化，不能直接删除：{path}",
+        en="Conflict item contains links, special items, unplanned content, or has changed type; cannot delete directly: {path}",
+        tw="衝突項目包含連結、特殊項目、計畫外內容或類型已變更，不能直接刪除：{path}",
+        hk="衝突項目包含連結、特殊項目、計劃外內容或類型已變更，不能直接刪除：{path}",
+    )
+    _register(
+        "直接删除冲突项失败：{path}：{exc}",
+        en="Failed to directly delete conflict item: {path}: {exc}",
+        tw="直接刪除衝突項目失敗：{path}：{exc}",
+        hk="直接刪除衝突項目失敗：{path}：{exc}",
+    )
+    _register(
         "{message}\n已隔离的障碍保留在：{run_dir}",
         en="{message}\nQuarantined obstacles remain at: {run_dir}",
         tw="{message}\n已隔離的障礙保留在：{run_dir}",
@@ -1305,10 +1341,10 @@ def _load_catalog() -> None:
         hk="依據輸送量、系統 CPU/記憶體和磁碟活動時間調整並行數",
     )
     _register(
-        "不启用 CPU、内存与磁盘活动保护，达到无显著增益的并发即停止增加",
-        en="Disables CPU, memory, and disk activity protection; stops increasing concurrency once adding workers yields no significant gain",
-        tw="不啟用 CPU、記憶體與磁碟活動保護，達到無顯著增益的並行數即停止增加",
-        hk="不啟用 CPU、記憶體與磁碟活動保護，達到無顯著增益的並行數即停止增加",
+        "不启用 CPU、内存与磁盘活动保护，逐级增加并发直至上限或队列清空",
+        en="Disables CPU, memory, and disk activity protection; ramps concurrency step by step up to the limit or until the queue is empty",
+        tw="不啟用 CPU、記憶體與磁碟活動保護，逐級增加並行數直至上限或佇列清空",
+        hk="不啟用 CPU、記憶體與磁碟活動保護，逐級增加並行數直至上限或佇列清空",
     )
     _register(
         "按实测峰值速率的比例整体限速，并按档位减少并发",
@@ -1517,10 +1553,22 @@ def _load_catalog() -> None:
         hk="啟用鏡像刪除（需確認）",
     )
     _register(
-        "与 --delete 连用，允许隔离可完整移除的类型冲突障碍",
-        en="Use with --delete to allow quarantining fully removable type-conflict obstacles",
-        tw="與 --delete 連用，允許隔離可完整移除的類型衝突障礙",
-        hk="與 --delete 連用，允許隔離可完整移除的類型衝突障礙",
+        "与 --delete 连用，允许处理可完整移除的类型冲突障碍",
+        en="Use with --delete to allow handling fully removable type-conflict obstacles",
+        tw="與 --delete 連用，允許處理可完整移除的類型衝突障礙",
+        hk="與 --delete 連用，允許處理可完整移除的類型衝突障礙",
+    )
+    _register(
+        "与 --delete --force 连用，直接删除冲突项而不保留隔离副本",
+        en="Use with --delete --force to delete conflict items directly without keeping a quarantine copy",
+        tw="與 --delete --force 連用，直接刪除衝突項目而不保留隔離副本",
+        hk="與 --delete --force 連用，直接刪除衝突項目而不保留隔離副本",
+    )
+    _register(
+        "--no-quarantine 需要与 --delete --force 一起使用。",
+        en="--no-quarantine requires --delete and --force.",
+        tw="--no-quarantine 需要與 --delete --force 一起使用。",
+        hk="--no-quarantine 需要與 --delete --force 一起使用。",
     )
     _register(
         "跳过删除交互确认",
@@ -1780,6 +1828,21 @@ def _load_catalog() -> None:
     _register("新建会话", en="New session", tw="新建會話", hk="新建會話")
     _register("管理会话", en="Manage sessions", tw="管理會話", hk="管理會話")
     _register("会话名称：", en="Session name: ", tw="會話名稱：", hk="會話名稱：")
+    _register("重命名", en="Rename", tw="重新命名", hk="重新命名")
+    _register("重命名会话", en="Rename session", tw="重新命名會話", hk="重新命名會話")
+    _register(
+        "输入新的会话名称",
+        en="Enter a new session name",
+        tw="輸入新的會話名稱",
+        hk="輸入新的會話名稱",
+    )
+    _register("保存名称", en="Save name", tw="儲存名稱", hk="儲存名稱")
+    _register(
+        "会话已重命名为“{name}”。",
+        en="Session renamed to “{name}”.",
+        tw="會話已重新命名為「{name}」。",
+        hk="會話已重新命名為「{name}」。",
+    )
     _register("状态：", en="Status: ", tw="狀態：", hk="狀態：")
     _register("阶段：", en="Stage: ", tw="階段：", hk="階段：")
     _register("模式：", en="Mode: ", tw="模式：", hk="模式：")
@@ -1895,10 +1958,16 @@ def _load_catalog() -> None:
         hk="鏡像刪除目標端多餘項目（--delete）",
     )
     _register(
-        "强制隔离类型冲突障碍（--force，需先启用 --delete）",
-        en="Quarantine type-conflict obstacles (--force; requires --delete)",
-        tw="強制隔離類型衝突障礙（--force，需先啟用 --delete）",
-        hk="強制隔離類型衝突障礙（--force，需先啟用 --delete）",
+        "允许处理类型冲突障碍（--force，需先启用 --delete）",
+        en="Allow handling type-conflict obstacles (--force; requires --delete)",
+        tw="允許處理類型衝突障礙（--force，需先啟用 --delete）",
+        hk="允許處理類型衝突障礙（--force，需先啟用 --delete）",
+    )
+    _register(
+        "不隔离冲突项：直接删除且不可恢复（--no-quarantine，需 --delete 与 --force）",
+        en="Do not quarantine conflicts: delete directly and unrecoverably (--no-quarantine; requires --delete and --force)",
+        tw="不隔離衝突項目：直接刪除且無法復原（--no-quarantine，需 --delete 與 --force）",
+        hk="不隔離衝突項目：直接刪除且無法復原（--no-quarantine，需 --delete 與 --force）",
     )
     _register(
         "忽略缓存，强制重算全部哈希（--rehash）",
@@ -2108,6 +2177,30 @@ def _load_catalog() -> None:
         en="Quarantine type-conflict obstacles: {count}",
         tw="隔離類型衝突障礙：{count} 個",
         hk="隔離類型衝突障礙：{count} 個",
+    )
+    _register(
+        "直接删除类型冲突项：{count} 个（不隔离，无隔离副本）",
+        en="Directly delete type-conflict items: {count} (no quarantine, no quarantine copy)",
+        tw="直接刪除類型衝突項目：{count} 個（不隔離，無隔離副本）",
+        hk="直接刪除類型衝突項目：{count} 個（不隔離，無隔離副本）",
+    )
+    _register(
+        "直接删除的冲突项不会保留隔离副本，删除后永远无法恢复。",
+        en="Directly deleted conflict items do not keep a quarantine copy and cannot be recovered after deletion.",
+        tw="直接刪除的衝突項目不會保留隔離副本，刪除後永遠無法復原。",
+        hk="直接刪除的衝突項目不會保留隔離副本，刪除後永遠無法復原。",
+    )
+    _register(
+        "重新生成计划后会立即开始执行；目标端多余项将被删除、冲突项将被直接删除且不保留隔离副本，被替换或删除的文件将永远无法恢复。",
+        en="The plan will be regenerated and execution will start immediately; extra destination items will be deleted, conflict items will be deleted directly without a quarantine copy, and replaced or deleted files cannot be recovered.",
+        tw="重新產生計畫後會立即開始執行；目標端多餘項目將被刪除、衝突項目將被直接刪除且不保留隔離副本，被替換或刪除的檔案將永遠無法復原。",
+        hk="重新產生計劃後會立即開始執行；目標端多餘項目將被刪除、衝突項目將被直接刪除且不保留隔離副本，被替換或刪除的檔案將永遠無法復原。",
+    )
+    _register(
+        "启用删除并直接删除冲突项",
+        en="Enable deletion and delete conflicts directly",
+        tw="啟用刪除並直接刪除衝突項目",
+        hk="啟用刪除並直接刪除衝突項目",
     )
     _register(
         "警告：被替换、删除或隔离的文件将永远无法恢复。",
