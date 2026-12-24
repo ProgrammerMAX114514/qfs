@@ -1780,6 +1780,21 @@ def _load_catalog() -> None:
     _register("新建会话", en="New session", tw="新建會話", hk="新建會話")
     _register("管理会话", en="Manage sessions", tw="管理會話", hk="管理會話")
     _register("会话名称：", en="Session name: ", tw="會話名稱：", hk="會話名稱：")
+    _register("重命名", en="Rename", tw="重新命名", hk="重新命名")
+    _register("重命名会话", en="Rename session", tw="重新命名會話", hk="重新命名會話")
+    _register(
+        "输入新的会话名称",
+        en="Enter a new session name",
+        tw="輸入新的會話名稱",
+        hk="輸入新的會話名稱",
+    )
+    _register("保存名称", en="Save name", tw="儲存名稱", hk="儲存名稱")
+    _register(
+        "会话已重命名为“{name}”。",
+        en="Session renamed to “{name}”.",
+        tw="會話已重新命名為「{name}」。",
+        hk="會話已重新命名為「{name}」。",
+    )
     _register("状态：", en="Status: ", tw="狀態：", hk="狀態：")
     _register("阶段：", en="Stage: ", tw="階段：", hk="階段：")
     _register("模式：", en="Mode: ", tw="模式：", hk="模式：")

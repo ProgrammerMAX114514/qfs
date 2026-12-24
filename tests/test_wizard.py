@@ -18,7 +18,7 @@ import asyncio
 import io
 from datetime import datetime
 
-from textual.widgets import Select
+from textual.widgets import Input, Label, Select
 
 from qfs.i18n import Language, current_language, set_language
 from qfs.output import ColorMode, Console
@@ -32,6 +32,7 @@ from qfs.wizard import (
     LanguageScreen,
     NewSessionScreen,
     PreviewScreen,
+    RenameSessionModal,
     ResultScreen,
     SessionListScreen,
     WizardApp,
@@ -629,6 +630,70 @@ def test_wizard_checkbox_glyphs_and_toggle(tmp_path) -> None:
             assert box.value is False
             assert session.options.delete is False
             assert "[ ]" in box.render().plain
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)
+
+
+def test_session_rename_modal_validates_and_persists(tmp_path) -> None:
+    set_language(Language.ZH_CN)
+    store = _store(tmp_path)
+    first = store.create(name="alpha-backup")
+    second = store.create(name="beta-sync")
+    second.updated_at = "2026-12-24T09:00:00+08:00"
+    store.save(second, touch=False)
+    first.updated_at = "2026-12-24T10:00:00+08:00"
+    store.save(first, touch=False)
+
+    async def scenario() -> None:
+        app = WizardApp(store=store)
+        app.current_session = first
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            app.switch_screen(SessionListScreen())
+            await pilot.pause()
+            await pilot.pause()
+            await pilot.press("f2")
+            await pilot.pause()
+            assert isinstance(app.screen, RenameSessionModal)
+            field = app.screen.query_one("#rename-input", Input)
+            error = app.screen.query_one("#rename-error", Label)
+            assert field.value == "alpha-backup"
+
+            field.value = "   "
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, RenameSessionModal)
+            assert "不能为空" in str(error.content)
+
+            field.value = "beta-sync"
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, RenameSessionModal)
+            assert "已存在同名会话" in str(error.content)
+
+            field.value = "gamma-archive"
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, SessionListScreen)
+            loaded = store.get(first.id)
+            assert loaded is not None and loaded.name == "gamma-archive"
+            assert first.name == "gamma-archive"
+            assert app.current_session is first
+            assert app.current_session.name == "gamma-archive"
+
+            await pilot.press("f2")
+            await pilot.pause()
+            assert isinstance(app.screen, RenameSessionModal)
+            await pilot.click("#rename-cancel")
+            await pilot.pause()
+            assert isinstance(app.screen, SessionListScreen)
+            assert store.get(first.id).name == "gamma-archive"
 
     try:
         asyncio.run(scenario())
