@@ -19,10 +19,12 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from qfs.concurrency import TaskPool, worker_limits
 from qfs.control import TransferControl
@@ -47,7 +49,7 @@ from qfs.fs import (
     make_path_key,
     validate_root,
 )
-from qfs.hashing import hash_root
+from qfs.hashing import HashBuildResult, hash_root
 from qfs.i18n import tr
 from qfs.models import (
     Conflict,
@@ -73,6 +75,9 @@ from qfs.transfer import (
 )
 from qfs.ui import HashProgressUI, TransferUI
 
+if TYPE_CHECKING:
+    from qfs.hashing import HashProgressSink
+
 
 @dataclass(slots=True)
 class QuarantineRecord:
@@ -88,6 +93,31 @@ class SyncResult:
     failed: list[str] = field(default_factory=list)
     deleted: int = 0
     dry_run: bool = False
+
+
+@dataclass(slots=True)
+class SyncOptions:
+    delete: bool = False
+    force: bool = False
+    dry_run: bool = False
+    yes: bool = False
+    rehash: bool = False
+    resume: bool = True
+    jobs: int | None = None
+    retries: int = 3
+
+
+@dataclass(slots=True)
+class PreparedSync:
+    src: Path
+    dst: Path
+    rules: ExcludeRules
+    options: SyncOptions
+    src_build: HashBuildResult
+    dst_build: HashBuildResult
+    plan: SyncPlan
+    obstacles: list[Conflict] = field(default_factory=list)
+    validation_error: str | None = None
 
 
 def _human_size(value: int) -> str:
@@ -600,79 +630,41 @@ def merge_mkdir_lists(plan: SyncPlan, src_snapshot: HashSnapshot, obstacles: lis
     return entries
 
 
-def sync_roots(
-    src_root: Path,
-    dst_root: Path,
-    rules: ExcludeRules,
-    *,
-    delete: bool = False,
-    force: bool = False,
-    dry_run: bool = False,
-    yes: bool = False,
-    rehash: bool = False,
-    jobs: int | None = None,
-    retries: int = 3,
-    resume: bool = True,
-    confirm: Callable[[str], bool] | None = None,
-    emit: Callable[[str], None] = print,
-    console: Console | None = None,
-) -> SyncResult:
-    """Execute or preview a one-way sync from src_root to dst_root."""
-    if force and not delete:
+def validate_sync_options(options: SyncOptions) -> None:
+    if options.force and not options.delete:
         raise UsageError(tr("--force 只能与 --delete 一起使用。"))
-    if retries < 0:
+    if options.retries < 0:
         raise UsageError(tr("--retries 不能为负数。"))
-    if console is None:
-        console = Console()
-    src = validate_root(src_root)
-    dst = validate_root(dst_root)
-    ensure_roots_distinct(src, dst)
-    with locked_roots([src, dst]):
-        return _sync_locked(
-            src,
-            dst,
-            rules,
-            delete=delete,
-            force=force,
-            dry_run=dry_run,
-            yes=yes,
-            rehash=rehash,
-            jobs=jobs,
-            retries=retries,
-            resume=resume,
-            confirm=confirm,
-            emit=emit,
-            console=console,
-        )
 
 
-def _sync_locked(
+def prepare_sync_locked(
     src: Path,
     dst: Path,
     rules: ExcludeRules,
+    options: SyncOptions,
     *,
-    delete: bool,
-    force: bool,
-    dry_run: bool,
-    yes: bool,
-    rehash: bool,
-    jobs: int | None,
-    retries: int,
-    resume: bool,
-    confirm: Callable[[str], bool] | None,
-    emit: Callable[[str], None],
-    console: Console,
-) -> SyncResult:
+    emit: Callable[[str], None] = print,
+    hash_progress_factory: Callable[[str, Role], "HashProgressSink | None"]
+    | None = None,
+    cancel_event: threading.Event | None = None,
+) -> PreparedSync:
+    """Hash both roots and compare tables while both root locks are held."""
     emit(tr("[1/4] 扫描并计算源端哈希表……"))
+    src_progress = (
+        hash_progress_factory(
+            tr("哈希表·{role}").format(role=Role.SRC.value), Role.SRC
+        )
+        if hash_progress_factory is not None
+        else None
+    )
     src_build = hash_root(
         src,
         Role.SRC,
         rules,
-        rehash=rehash,
-        jobs=jobs,
-        progress=HashProgressUI(
-            tr("哈希表·{role}").format(role=Role.SRC.value), console
-        ),
+        rehash=options.rehash,
+        jobs=options.jobs,
+        progress=src_progress,
+        cancel_event=cancel_event,
     )
     emit(
         tr(
@@ -694,15 +686,21 @@ def _sync_locked(
         )
 
     emit(tr("[2/4] 扫描并计算目标端哈希表……"))
+    dst_progress = (
+        hash_progress_factory(
+            tr("哈希表·{role}").format(role=Role.DST.value), Role.DST
+        )
+        if hash_progress_factory is not None
+        else None
+    )
     dst_build = hash_root(
         dst,
         Role.DST,
         rules,
-        rehash=rehash,
-        jobs=jobs,
-        progress=HashProgressUI(
-            tr("哈希表·{role}").format(role=Role.DST.value), console
-        ),
+        rehash=options.rehash,
+        jobs=options.jobs,
+        progress=dst_progress,
+        cancel_event=cancel_event,
     )
     emit(
         tr(
@@ -726,58 +724,209 @@ def _sync_locked(
     src_snapshot = src_build.snapshot
     dst_snapshot = dst_build.snapshot
     emit(tr("[3/4] 对比哈希表……"))
-    plan = build_plan(src_snapshot, dst_snapshot, delete=delete)
+    plan = build_plan(src_snapshot, dst_snapshot, delete=options.delete)
     obstacles: list[Conflict] = []
+    validation_error: str | None = None
     if plan.conflicts:
-        _validate_obstacles(
+        try:
+            _validate_obstacles(
+                dst,
+                rules,
+                src_snapshot,
+                dst_snapshot,
+                options.delete,
+                options.force,
+                plan,
+            )
+        except PlanError as exc:
+            validation_error = str(exc)
+        else:
+            obstacles = list(plan.conflicts)
+            obstacle_keys = [c.path_key for c in obstacles]
+            plan.deletions = [
+                entry
+                for entry in plan.deletions
+                if not any(
+                    deletion_inside_obstacle(entry.path_key, obstacle)
+                    for obstacle in obstacle_keys
+                )
+            ]
+            planned_transfer_keys = {
+                item.entry.path_key for item in plan.transfers
+            }
+            for conflict in obstacles:
+                if conflict.src_kind is not EntryKind.FILE:
+                    continue
+                if conflict.path_key in planned_transfer_keys:
+                    continue
+                src_entry = src_snapshot.entries.get(conflict.path_key)
+                if src_entry is None or src_entry.kind is not EntryKind.FILE:
+                    raise PlanError(
+                        tr("冲突源条目已缺失：{path}").format(
+                            path=conflict.rel_path
+                        )
+                    )
+                plan.transfers.append(
+                    TransferItem(entry=src_entry, overwrite=False)
+                )
+                planned_transfer_keys.add(conflict.path_key)
+            plan.transfers.sort(key=lambda item: item.entry.rel_path)
+    return PreparedSync(
+        src=src,
+        dst=dst,
+        rules=rules,
+        options=options,
+        src_build=src_build,
+        dst_build=dst_build,
+        plan=plan,
+        obstacles=obstacles,
+        validation_error=validation_error,
+    )
+
+
+def prepare_sync(
+    src_root: Path,
+    dst_root: Path,
+    rules: ExcludeRules,
+    options: SyncOptions,
+    *,
+    emit: Callable[[str], None] = print,
+    hash_progress_factory: Callable[[str, Role], "HashProgressSink | None"]
+    | None = None,
+    cancel_event: threading.Event | None = None,
+) -> PreparedSync:
+    """Validate roots, acquire locks, hash and plan, then release locks."""
+    validate_sync_options(options)
+    src = validate_root(src_root)
+    dst = validate_root(dst_root)
+    ensure_roots_distinct(src, dst)
+    with locked_roots([src, dst]):
+        return prepare_sync_locked(
+            src,
             dst,
             rules,
-            src_snapshot,
-            dst_snapshot,
-            delete,
-            force,
-            plan,
+            options,
+            emit=emit,
+            hash_progress_factory=hash_progress_factory,
+            cancel_event=cancel_event,
         )
-        obstacles = list(plan.conflicts)
-        obstacle_keys = [c.path_key for c in obstacles]
-        plan.deletions = [
-            entry
-            for entry in plan.deletions
-            if not any(
-                deletion_inside_obstacle(entry.path_key, obstacle)
-                for obstacle in obstacle_keys
-            )
-        ]
-        planned_transfer_keys = {item.entry.path_key for item in plan.transfers}
-        for conflict in obstacles:
-            if conflict.src_kind is not EntryKind.FILE:
-                continue
-            if conflict.path_key in planned_transfer_keys:
-                continue
-            src_entry = src_snapshot.entries.get(conflict.path_key)
-            if src_entry is None or src_entry.kind is not EntryKind.FILE:
-                raise PlanError(
-                    tr("冲突源条目已缺失：{path}").format(
-                        path=conflict.rel_path
-                    )
-                )
-            plan.transfers.append(TransferItem(entry=src_entry, overwrite=False))
-            planned_transfer_keys.add(conflict.path_key)
-        plan.transfers.sort(key=lambda item: item.entry.rel_path)
-    emit_plan(emit, plan, delete=delete, obstacles=obstacles)
 
-    if dry_run:
+
+def execute_prepared(
+    prepared: PreparedSync,
+    *,
+    emit: Callable[[str], None] = print,
+    console: Console | None = None,
+    transfer_observer: Callable[[TransferControl, SyncPlan], None] | None = None,
+) -> SyncResult:
+    """Execute a prepared plan under fresh root locks."""
+    if prepared.validation_error is not None:
+        raise PlanError(prepared.validation_error)
+    if prepared.options.dry_run:
         emit(tr("干跑结束：未写入目标文件，未执行删除或隔离。"))
         return SyncResult(exit_code=0, dry_run=True)
+    src = validate_root(prepared.src)
+    dst = validate_root(prepared.dst)
+    ensure_roots_distinct(src, dst)
+    with locked_roots([src, dst]):
+        return execute_prepared_locked(
+            prepared,
+            emit=emit,
+            console=console,
+            transfer_observer=transfer_observer,
+        )
 
-    needs_delete = bool(plan.deletions or obstacles)
-    if needs_delete and not yes:
-        if confirm is None:
-            raise PlanError(
-                tr("此操作需要删除确认；非交互环境请显式加 --yes。")
-            )
-        if not confirm(_confirm_message(plan, obstacles)):
-            raise CancelledError(tr("已取消删除；未修改目标。"))
+
+def sync_roots(
+    src_root: Path,
+    dst_root: Path,
+    rules: ExcludeRules,
+    *,
+    delete: bool = False,
+    force: bool = False,
+    dry_run: bool = False,
+    yes: bool = False,
+    rehash: bool = False,
+    jobs: int | None = None,
+    retries: int = 3,
+    resume: bool = True,
+    confirm: Callable[[str], bool] | None = None,
+    emit: Callable[[str], None] = print,
+    console: Console | None = None,
+) -> SyncResult:
+    """Execute or preview a one-way sync from src_root to dst_root."""
+    options = SyncOptions(
+        delete=delete,
+        force=force,
+        dry_run=dry_run,
+        yes=yes,
+        rehash=rehash,
+        resume=resume,
+        jobs=jobs,
+        retries=retries,
+    )
+    validate_sync_options(options)
+    if console is None:
+        console = Console()
+    src = validate_root(src_root)
+    dst = validate_root(dst_root)
+    ensure_roots_distinct(src, dst)
+    with locked_roots([src, dst]):
+        prepared = prepare_sync_locked(
+            src,
+            dst,
+            rules,
+            options,
+            emit=emit,
+            hash_progress_factory=lambda label, _role: HashProgressUI(
+                label, console
+            ),
+        )
+        if prepared.validation_error is not None:
+            raise PlanError(prepared.validation_error)
+        emit_plan(
+            emit,
+            prepared.plan,
+            delete=options.delete,
+            obstacles=prepared.obstacles,
+        )
+        if options.dry_run:
+            emit(tr("干跑结束：未写入目标文件，未执行删除或隔离。"))
+            return SyncResult(exit_code=0, dry_run=True)
+        needs_delete = bool(prepared.plan.deletions or prepared.obstacles)
+        if needs_delete and not options.yes:
+            if confirm is None:
+                raise PlanError(
+                    tr("此操作需要删除确认；非交互环境请显式加 --yes。")
+                )
+            if not confirm(_confirm_message(prepared.plan, prepared.obstacles)):
+                raise CancelledError(tr("已取消删除；未修改目标。"))
+        return execute_prepared_locked(prepared, emit=emit, console=console)
+
+
+def execute_prepared_locked(
+    prepared: PreparedSync,
+    *,
+    emit: Callable[[str], None],
+    console: Console | None = None,
+    transfer_observer: Callable[[TransferControl, SyncPlan], None] | None = None,
+) -> SyncResult:
+    if prepared.validation_error is not None:
+        raise PlanError(prepared.validation_error)
+    options = prepared.options
+    if options.dry_run:
+        emit(tr("干跑结束：未写入目标文件，未执行删除或隔离。"))
+        return SyncResult(exit_code=0, dry_run=True)
+    src = prepared.src
+    dst = prepared.dst
+    plan = prepared.plan
+    obstacles = prepared.obstacles
+    src_snapshot = prepared.src_build.snapshot
+    dst_snapshot = prepared.dst_build.snapshot
+    delete = options.delete
+    jobs = options.jobs
+    retries = options.retries
+    resume = options.resume
 
     saved = 0
     resume_progress: dict[str, int] = {}
@@ -842,7 +991,11 @@ def _sync_locked(
             maximum=limits.maximum,
             initial=limits.initial,
         )
-        dashboard = TransferUI(control, console)
+        dashboard: TransferUI | None = None
+        if transfer_observer is None:
+            if console is None:
+                console = Console()
+            dashboard = TransferUI(control, console)
 
         def do_transfer(item) -> Entry:
             token = control.begin_file(item)
@@ -869,9 +1022,12 @@ def _sync_locked(
             weight=weight,
         )
         control.attach_pool(pool)
+        if transfer_observer is not None:
+            transfer_observer(control, plan)
         pool.start()
         control.start_monitor()
-        dashboard.start()
+        if dashboard is not None:
+            dashboard.start()
         interrupted = False
         try:
             for item in plan.transfers:
@@ -893,7 +1049,8 @@ def _sync_locked(
             except KeyboardInterrupt:
                 pass
         control.stop_monitor()
-        dashboard.stop()
+        if dashboard is not None:
+            dashboard.stop()
         pool.stop_workers()
         outcomes = pool.results()
         cancelled_run = interrupted or control.cancelled

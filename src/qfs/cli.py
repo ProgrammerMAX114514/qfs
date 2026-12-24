@@ -304,6 +304,30 @@ def build_parser(
     )
     _add_color_option(plan_cmd, top=False)
     _add_language_option(plan_cmd, top=False)
+
+    wizard_cmd = add_subparser(
+        "wizard",
+        help_text=tr("交互式向导模式，逐步完成同步"),
+        description=tr(
+            "通过 Textual 交互界面逐步完成路径设置、计划预览与同步；"
+            "支持多会话保存、暂停退出与恢复。"
+        ),
+    )
+    wizard_cmd.add_argument(
+        "--resume",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help=tr("恢复会话：省略名称时恢复最近未完成的会话"),
+    )
+    wizard_cmd.add_argument(
+        "--new",
+        action="store_true",
+        help=tr("忽略未完成会话，直接新建向导会话"),
+    )
+    _add_color_option(wizard_cmd, top=False)
+    _add_language_option(wizard_cmd, top=False)
     return parser
 
 
@@ -465,6 +489,14 @@ def _command_sync(args: argparse.Namespace, console: Console) -> int:
     return result.exit_code
 
 
+def _command_wizard(args: argparse.Namespace, console: Console) -> int:
+    if args.resume is not None and args.new:
+        raise UsageError(tr("--resume 与 --new 不能同时使用。"))
+    from qfs.wizard import run_wizard
+
+    return run_wizard(resume=args.resume, new=args.new, console=console)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     invalid_language = _resolve_initial_language(_prescan_language(raw_args))
@@ -480,6 +512,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
     parser = build_parser(color=parser_color, console=console)
+    if not raw_args:
+        parser.print_help()
+        if not console.is_out_tty() or not console.is_in_tty():
+            return 0
+        prompt = tr("是否进入向导模式？[y/N] ")
+        console.write_raw(console.palette.paint(prompt, "accent"))
+        try:
+            answer = sys.stdin.readline()
+        except KeyboardInterrupt:
+            console.error("")
+            return 130
+        if answer.strip().lower() in ("y", "yes"):
+            from qfs.wizard import run_wizard
+
+            return run_wizard(console=console)
+        return 0
     saved_force = os.environ.get("FORCE_COLOR")
     saved_no_color = os.environ.get("NO_COLOR")
     force_argparse = prescanned is ColorMode.ALWAYS
@@ -504,6 +552,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_hash(args, console)
         if args.command == "plan":
             return _command_plan(args, console)
+        if args.command == "wizard":
+            return _command_wizard(args, console)
         raise UsageError(tr("未知命令：{command}").format(command=args.command))
     except QfsError as exc:
         console.error(tr("错误：{message}").format(message=exc))

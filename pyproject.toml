@@ -10,6 +10,7 @@ dependencies = [
     "blake3>=1.0.12",
     "pathspec>=1.0",
     "rich>=13.9",
+    "textual>=8.2",
 ]
 
 [project.scripts]

@@ -18,15 +18,16 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import blake3
 
 from qfs.concurrency import run_jobs, worker_limits
-from qfs.errors import ScanError, TableError
+from qfs.errors import CancelledError, ScanError, TableError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.fs import (
@@ -49,14 +50,31 @@ if TYPE_CHECKING:
     from qfs.ui import HashProgressUI
 
 
+class HashProgressSink(Protocol):
+    def start(self, total_files: int, total_bytes: int) -> None: ...
+
+    def add_file(self, byte_count: int) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError(tr("已取消。"))
+
+
 def _stat_signature(st: os.stat_result) -> tuple[int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _stream_digest(path: Path) -> bytes:
+def _stream_digest(
+    path: Path,
+    cancel_event: threading.Event | None = None,
+) -> bytes:
     hasher = blake3.blake3()
     with open(api_path(path), "rb", buffering=0) as handle:
         while True:
+            _raise_if_cancelled(cancel_event)
             chunk = handle.read(_READ_CHUNK)
             if not chunk:
                 break
@@ -64,8 +82,13 @@ def _stream_digest(path: Path) -> bytes:
     return hasher.digest()
 
 
-def _compute_digest(path: Path, size: int, threads: int) -> bytes:
-    if threads > 1 and size >= _MMAP_THRESHOLD:
+def _compute_digest(
+    path: Path,
+    size: int,
+    threads: int,
+    cancel_event: threading.Event | None = None,
+) -> bytes:
+    if threads > 1 and size >= _MMAP_THRESHOLD and cancel_event is None:
         try:
             hasher = blake3.blake3(max_threads=threads)
             hasher.update_mmap(api_path(path))
@@ -73,14 +96,20 @@ def _compute_digest(path: Path, size: int, threads: int) -> bytes:
         except Exception:
             # Mapping can fail on network filesystems or changing files.
             pass
-    return _stream_digest(path)
+    return _stream_digest(path, cancel_event)
 
 
-def hash_file_stable(path: Path, *, threads: int = 1) -> tuple[bytes, os.stat_result]:
+def hash_file_stable(
+    path: Path,
+    *,
+    threads: int = 1,
+    cancel_event: threading.Event | None = None,
+) -> tuple[bytes, os.stat_result]:
     """Hash a regular file, retrying if its identity or metadata changes."""
     raw = api_path(path)
     last_problem = tr("文件在读取期间持续变化")
     for _ in range(3):
+        _raise_if_cancelled(cancel_event)
         try:
             before = os.lstat(raw)
         except OSError as exc:
@@ -90,14 +119,19 @@ def hash_file_stable(path: Path, *, threads: int = 1) -> tuple[bytes, os.stat_re
         if _stat_is_reparse(before) or not stat.S_ISREG(before.st_mode):
             raise ScanError(tr("路径不再是普通文件"))
         try:
-            digest = _compute_digest(path, before.st_size, threads)
+            digest = _compute_digest(
+                path, before.st_size, threads, cancel_event
+            )
             after = os.lstat(raw)
+        except CancelledError:
+            raise
         except OSError as exc:
             last_problem = tr("读取失败：{exc}").format(exc=exc)
             continue
         except Exception as exc:
             last_problem = tr("哈希计算失败：{exc}").format(exc=exc)
             continue
+        _raise_if_cancelled(cancel_event)
         if _stat_signature(before) == _stat_signature(after):
             return digest, after
         last_problem = tr("文件在计算期间发生变化")
@@ -132,11 +166,14 @@ def hash_root(
     *,
     rehash: bool = False,
     jobs: int | None = None,
-    progress: "HashProgressUI | None" = None,
+    progress: "HashProgressSink | None" = None,
+    cancel_event: threading.Event | None = None,
 ) -> HashBuildResult:
     """Scan one root and atomically build its role-specific hash table."""
+    _raise_if_cancelled(cancel_event)
     old = _load_old_snapshot(root, role)
     scanned = scan_tree(root, rules)
+    _raise_if_cancelled(cancel_event)
     if scanned.errors:
         raise ScanError(tr("扫描未能生成完整哈希表。"), scanned.errors)
 
@@ -174,17 +211,21 @@ def hash_root(
     if tasks:
         limits = worker_limits("hash", jobs=jobs)
         single_large = (
-            len(tasks) == 1
+            cancel_event is None
+            and len(tasks) == 1
             and (tasks[0].entry.size or 0) >= _MMAP_THRESHOLD
         )
         if single_large:
             tasks[0].threads = min(4, limits.logical_cpus)
 
         def do_hash(task: HashTask) -> Entry:
+            _raise_if_cancelled(cancel_event)
             digest, st = hash_file_stable(
                 root.joinpath(*task.entry.rel_path.split("/")),
                 threads=task.threads,
+                cancel_event=cancel_event,
             )
+            _raise_if_cancelled(cancel_event)
             if progress is not None:
                 progress.add_file(st.st_size)
             return Entry(
@@ -213,6 +254,7 @@ def hash_root(
                 maximum=limits.maximum,
                 initial=limits.initial,
                 job_weight=weight,
+                cancel_event=cancel_event,
             )
         finally:
             if progress is not None:
@@ -225,6 +267,8 @@ def hash_root(
             if not isinstance(task, HashTask):
                 continue
             if outcome.error is not None:
+                if isinstance(outcome.error, CancelledError):
+                    raise outcome.error
                 errors.append(f"{task.entry.rel_path}: {outcome.error}")
                 continue
             result = outcome.value
@@ -238,6 +282,7 @@ def hash_root(
             entries[result.path_key] = result
             hashed_files += 1
             hashed_bytes += result.size or 0
+        _raise_if_cancelled(cancel_event)
         if errors:
             raise ScanError(tr("哈希计算未能生成完整哈希表。"), errors)
     else:
