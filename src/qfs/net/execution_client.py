@@ -432,6 +432,8 @@ class RemoteExecution:
                         code="invalid_response",
                     )
                 completed = True
+                if control is not None and token is not None:
+                    control.clear_retry(token)
                 return result
             except (
                 SourceChangedError,
@@ -452,12 +454,16 @@ class RemoteExecution:
                     raise
                 if attempt >= retries:
                     break
+                if control is not None and token is not None:
+                    control.set_retry(token, attempt + 1, retries + 1)
             except (TransferError, OSError) as exc:
                 if self._fatal is not None:
                     raise self._fatal from exc
                 last_error = exc
                 if attempt >= retries:
                     break
+                if control is not None and token is not None:
+                    control.set_retry(token, attempt + 1, retries + 1)
             finally:
                 if not completed:
                     try:
@@ -471,6 +477,8 @@ class RemoteExecution:
                     except Exception:
                         pass
                 self._drop_channel(channel.stream_id)
+        if control is not None and token is not None:
+            control.clear_retry(token)
         raise TransferError(
             tr("{path}: 重试 {retries} 次后仍失败：{error}").format(
                 path=entry.rel_path,

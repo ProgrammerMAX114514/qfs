@@ -66,7 +66,28 @@ from qfs.sync import (
     validate_sync_options,
 )
 from qfs.tables import load_snapshot
-from qfs.ui import HashProgressUI, TransferUI
+from qfs.ui import (
+    BoardHashSink,
+    HashProgressBoard,
+    HashProgressBoardUI,
+    TransferUI,
+)
+
+
+class _CancelBridge:
+    """Event-like wrapper combining caller cancellation and an internal flag."""
+
+    def __init__(self, external: threading.Event | None) -> None:
+        self._external = external
+        self._internal = threading.Event()
+
+    def is_set(self) -> bool:
+        if self._internal.is_set():
+            return True
+        return self._external is not None and self._external.is_set()
+
+    def set(self) -> None:
+        self._internal.set()
 
 
 def _emit_remote_warnings(console: Console, header: dict[str, object]) -> None:
@@ -95,6 +116,10 @@ def hash_remote(
     console: Console,
 ) -> int:
     target = parse_remote_target(uri)
+    label = tr("哈希表·{role}").format(role=role.value)
+    board = HashProgressBoard([role.value])
+    board_ui = HashProgressBoardUI(board, console)
+    sink = BoardHashSink(board, role.value, label)
     with RemoteSession(target) as session:
         remote_check_permission(session, target.alias, RootMode.RO)
         console.message(
@@ -102,14 +127,19 @@ def hash_remote(
                 role=role.value, root=str(target)
             )
         )
-        header = remote_hash(
-            session,
-            target,
-            role,
-            rules,
-            rehash=rehash,
-            jobs=jobs,
-        )
+        board_ui.start()
+        try:
+            header = remote_hash(
+                session,
+                target,
+                role,
+                rules,
+                rehash=rehash,
+                jobs=jobs,
+                progress=sink.apply_remote_progress,
+            )
+        finally:
+            board_ui.stop()
     console.message(
         tr(
             "完成：{count} 个条目，复用 {hits}，重算 {hashed} 个文件。"
@@ -372,6 +402,7 @@ def prepare_remote_sync(
             dst_snapshot = remote_table_snapshot(session, target, Role.DST)
         else:
             emit(tr("[1/4] 扫描并计算源端哈希表……"))
+            emit(tr("[2/4] 在远端计算目标端哈希表……"))
             src_progress = (
                 hash_progress_factory(
                     tr("哈希表·{role}").format(role=Role.SRC.value),
@@ -380,15 +411,84 @@ def prepare_remote_sync(
                 if hash_progress_factory is not None
                 else None
             )
-            src_build = hash_root(
-                src,
-                Role.SRC,
-                rules,
-                rehash=options.rehash,
-                jobs=options.jobs,
-                progress=src_progress,
-                cancel_event=cancel_event,
+            dst_progress = (
+                hash_progress_factory(
+                    tr("哈希表·{role}").format(role=Role.DST.value),
+                    Role.DST,
+                )
+                if hash_progress_factory is not None
+                else None
             )
+            remote_header: dict[str, Any] | None = None
+            remote_error: BaseException | None = None
+            remote_done = threading.Event()
+            cancel_bridge = _CancelBridge(cancel_event)
+
+            def on_remote_progress(header: dict[str, Any]) -> None:
+                handler = getattr(
+                    dst_progress, "apply_remote_progress", None
+                )
+                if handler is not None:
+                    try:
+                        handler(header)
+                    except Exception:
+                        pass
+
+            def run_remote_hash() -> None:
+                nonlocal remote_header, remote_error
+                try:
+                    remote_header = remote_hash(
+                        session,
+                        target,
+                        Role.DST,
+                        rules,
+                        rehash=options.rehash,
+                        jobs=options.jobs,
+                        progress=on_remote_progress,
+                    )
+                except BaseException as exc:
+                    remote_error = exc
+                    cancel_bridge.set()
+                finally:
+                    remote_done.set()
+
+            remote_thread = threading.Thread(
+                target=run_remote_hash,
+                name="qfs-remote-hash",
+                daemon=True,
+            )
+            remote_thread.start()
+            src_build: Any = None
+            local_error: BaseException | None = None
+            try:
+                src_build = hash_root(
+                    src,
+                    Role.SRC,
+                    rules,
+                    rehash=options.rehash,
+                    jobs=options.jobs,
+                    progress=src_progress,
+                    cancel_event=cancel_bridge,  # type: ignore[arg-type]
+                )
+            except BaseException as exc:
+                local_error = exc
+
+            if local_error is not None:
+                if not remote_done.is_set():
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+                    remote_thread.join(timeout=5.0)
+                if isinstance(local_error, CancelledError):
+                    externally_cancelled = (
+                        cancel_event is not None
+                        and cancel_event.is_set()
+                    )
+                    if remote_error is not None and not externally_cancelled:
+                        raise remote_error
+                raise local_error
+
             emit(
                 tr(
                     "  源端：{entries} 个条目，复用 {hits}，重算 {hashed}，读取 {size}"
@@ -407,15 +507,22 @@ def prepare_remote_sync(
                         count=len(src_build.warnings) - 20
                     )
                 )
-            emit(tr("[2/4] 在远端计算目标端哈希表……"))
-            header = remote_hash(
-                session,
-                target,
-                Role.DST,
-                rules,
-                rehash=options.rehash,
-                jobs=options.jobs,
-            )
+
+            while not remote_done.wait(0.1):
+                if cancel_event is not None and cancel_event.is_set():
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+                    remote_thread.join(timeout=5.0)
+                    raise CancelledError(tr("已取消。"))
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError(tr("已取消。"))
+            if remote_error is not None:
+                raise remote_error
+            if remote_header is None:
+                raise RemoteError(tr("远端响应格式无效。"))
+            header = remote_header
             emit(
                 tr(
                     "  目标端：{entries} 个条目，复用 {hits}，重算 {hashed}，读取 {size}"
@@ -743,17 +850,37 @@ def sync_remote(
         jobs=jobs,
         retries=retries,
     )
-    prepared = prepare_remote_sync(
-        src_arg,
-        dst_uri,
-        rules,
-        options,
-        use_existing_tables=use_existing_tables,
-        emit=console.message,
-        hash_progress_factory=lambda label, _role: HashProgressUI(
-            label, console
-        ),
-    )
+    board = HashProgressBoard(["src", "dst"])
+    board_ui = HashProgressBoardUI(board, console)
+    buffered: list[str] = []
+
+    def emit(line: str) -> None:
+        if board_ui.active:
+            buffered.append(line)
+        else:
+            console.message(line)
+
+    def flush_buffered() -> None:
+        while buffered:
+            console.message(buffered.pop(0))
+
+    def progress_factory(label: str, role: Role) -> BoardHashSink:
+        board_ui.start()
+        return BoardHashSink(board, role.value, label)
+
+    try:
+        prepared = prepare_remote_sync(
+            src_arg,
+            dst_uri,
+            rules,
+            options,
+            use_existing_tables=use_existing_tables,
+            emit=emit,
+            hash_progress_factory=progress_factory,
+        )
+    finally:
+        board_ui.stop()
+        flush_buffered()
     _emit_plan_lines(
         console,
         prepared.plan,

@@ -84,7 +84,11 @@ from qfs.sync import (
     execute_prepared,
     prepare_sync,
 )
-from qfs.ui import render_dashboard, render_hash_progress
+from qfs.ui import (
+    HashProgressBoard,
+    apply_hash_progress_update,
+    render_dashboard,
+)
 from qfs.wizard_state import (
     DST_LOCAL,
     DST_REMOTE,
@@ -183,57 +187,33 @@ class WizardOutcome:
 
 
 class _HashTracker:
-    """Thread-safe progress state shared by the hash worker and TUI timer."""
+    """Thread-safe dual-end progress state shared by workers and the TUI timer."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.label = ""
-        self.started = False
-        self.finished = False
-        self.total_files = 0
-        self.done_files = 0
-        self.total_bytes = 0
-        self.done_bytes = 0
+        self._board = HashProgressBoard(["src", "dst"])
 
-    def begin(self, label: str) -> None:
-        with self._lock:
-            self.label = label
-            self.started = False
-            self.finished = False
-            self.total_files = 0
-            self.done_files = 0
-            self.total_bytes = 0
-            self.done_bytes = 0
+    def configure(self, role: str, label: str) -> None:
+        self._board.configure(role, label)
 
-    def start(self, total_files: int, total_bytes: int) -> None:
-        with self._lock:
-            self.started = True
-            self.finished = False
-            self.total_files = max(0, int(total_files))
-            self.done_files = 0
-            self.total_bytes = max(0, int(total_bytes))
-            self.done_bytes = 0
+    def scanning(self, role: str) -> None:
+        self._board.scanning(role)
 
-    def add_file(self, byte_count: int) -> None:
-        with self._lock:
-            self.done_files += 1
-            self.done_bytes += max(0, int(byte_count))
+    def start(self, role: str, total_files: int, total_bytes: int) -> None:
+        self._board.start(role, total_files, total_bytes)
 
-    def stop(self) -> None:
-        with self._lock:
-            self.finished = True
+    def add_file(self, role: str, byte_count: int) -> None:
+        self._board.add_file(role, byte_count)
 
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            return {
-                "label": self.label,
-                "started": self.started,
-                "finished": self.finished,
-                "total_files": self.total_files,
-                "done_files": self.done_files,
-                "total_bytes": self.total_bytes,
-                "done_bytes": self.done_bytes,
-            }
+    def complete(self, role: str) -> None:
+        self._board.complete(role)
+
+    def apply_remote_progress(
+        self, role: str, header: dict[str, Any]
+    ) -> None:
+        apply_hash_progress_update(self._board, role, header)
+
+    def render(self, width: int) -> Any:
+        return self._board.render(width)
 
 
 class _TuiHashProgress:
@@ -241,18 +221,21 @@ class _TuiHashProgress:
         self, tracker: _HashTracker, label: str, role: Any
     ) -> None:
         self._tracker = tracker
-        self._label = label
-        self._role = role
-        tracker.begin(label)
+        self._role = getattr(role, "value", str(role))
+        tracker.configure(self._role, label)
+        tracker.scanning(self._role)
 
     def start(self, total_files: int, total_bytes: int) -> None:
-        self._tracker.start(total_files, total_bytes)
+        self._tracker.start(self._role, total_files, total_bytes)
 
     def add_file(self, byte_count: int) -> None:
-        self._tracker.add_file(byte_count)
+        self._tracker.add_file(self._role, byte_count)
 
     def stop(self) -> None:
-        self._tracker.stop()
+        self._tracker.complete(self._role)
+
+    def apply_remote_progress(self, header: dict[str, Any]) -> None:
+        self._tracker.apply_remote_progress(self._role, header)
 
 
 class WizardCheckbox(Checkbox):
@@ -2071,9 +2054,6 @@ class PrepareScreen(WizardScreen):
         self._temp_exit = False
         self._done = False
         self._worker: threading.Thread | None = None
-        self._last_time = time.monotonic()
-        self._last_bytes = 0
-        self._ewma = 0.0
         self._logs: list[str] = []
 
     def compose(self) -> ComposeResult:
@@ -2152,48 +2132,12 @@ class PrepareScreen(WizardScreen):
     def _tick(self) -> None:
         if self._done:
             return
-        snap = self._tracker.snapshot()
         try:
             view = self.query_one("#hash-view", Static)
         except Exception:
             return
-        if not snap["started"]:
-            view.update(
-                tr("正在扫描目录并建立哈希表…（{label}）").format(
-                    label=snap["label"] or tr("哈希表")
-                )
-            )
-            return
-        now = time.monotonic()
-        dt = max(1e-6, now - self._last_time)
-        delta = max(0, snap["done_bytes"] - self._last_bytes)
-        inst = delta / dt
-        alpha = 1.0 - pow(2.718281828, -dt / 3.0)
-        if self._ewma == 0.0 and delta > 0:
-            self._ewma = inst
-        else:
-            self._ewma += alpha * (inst - self._ewma)
-        self._last_time = now
-        self._last_bytes = snap["done_bytes"]
-        remaining = max(0, snap["total_bytes"] - snap["done_bytes"])
-        if remaining == 0:
-            eta: float | None = 0.0
-        elif self._ewma > 0:
-            eta = remaining / self._ewma
-        else:
-            eta = None
         width = max(20, self.size.width)
-        table = render_hash_progress(
-            snap["label"] or tr("哈希表"),
-            done_files=snap["done_files"],
-            total_files=snap["total_files"],
-            done_bytes=snap["done_bytes"],
-            total_bytes=snap["total_bytes"],
-            rate=self._ewma,
-            eta=eta,
-            width=width,
-        )
-        view.update(table)
+        view.update(self._tracker.render(width))
 
     def _on_prepared(
         self, prepared: PreparedSync | RemotePrepared

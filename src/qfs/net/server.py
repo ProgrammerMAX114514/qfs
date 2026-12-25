@@ -22,6 +22,7 @@ import socket
 import ssl
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +132,85 @@ def _validate_hash_params(params: dict[str, Any]) -> dict[str, Any]:
         "rehash": rehash,
         "jobs": jobs,
     }
+
+
+class _HashRpcProgress:
+    """Stream hash progress to the requesting client over CONTROL frames."""
+
+    def __init__(
+        self,
+        transport: MessageTransport,
+        stream_id: int,
+        *,
+        interval: float = 0.2,
+    ) -> None:
+        self._transport = transport
+        self._stream_id = stream_id
+        self._interval = max(0.01, float(interval))
+        self._lock = threading.Lock()
+        self._total_files = 0
+        self._total_bytes = 0
+        self._done_files = 0
+        self._done_bytes = 0
+        self._last_sent = 0.0
+        self.cancel_event = threading.Event()
+
+    def _send_locked(self, payload: dict[str, Any]) -> None:
+        try:
+            self._transport.send_message(
+                FrameType.CONTROL,
+                self._stream_id,
+                pack_envelope(payload),
+            )
+        except Exception:
+            # The peer is likely gone; stop hashing so the root lock is freed.
+            self.cancel_event.set()
+
+    def _payload_locked(self, phase: str) -> dict[str, Any]:
+        return {
+            "type": "hash_progress",
+            "phase": phase,
+            "files_done": self._done_files,
+            "files_total": self._total_files,
+            "bytes_done": self._done_bytes,
+            "bytes_total": self._total_bytes,
+        }
+
+    def _maybe_send_locked(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._last_sent < self._interval:
+            return
+        self._last_sent = now
+        self._send_locked(self._payload_locked("hashing"))
+
+    def send_scanning(self) -> None:
+        with self._lock:
+            self._send_locked(self._payload_locked("scanning"))
+
+    def start(self, total_files: int, total_bytes: int) -> None:
+        with self._lock:
+            self._total_files = max(0, int(total_files))
+            self._total_bytes = max(0, int(total_bytes))
+            self._done_files = 0
+            self._done_bytes = 0
+            self._maybe_send_locked(force=True)
+
+    def add_file(self, byte_count: int) -> None:
+        with self._lock:
+            self._done_files += 1
+            self._done_bytes += max(0, int(byte_count))
+            force = (
+                self._total_files > 0
+                and self._done_files >= self._total_files
+            )
+            self._maybe_send_locked(force=force)
+
+    def stop(self) -> None:
+        return None
+
+    def finish(self) -> None:
+        with self._lock:
+            self._send_locked(self._payload_locked("done"))
 
 
 class AgentServer:
@@ -478,7 +558,12 @@ class AgentServer:
                 else ""
             )
             try:
-                response_header, response_body = self._execute(op, params)
+                response_header, response_body = self._execute(
+                    op,
+                    params,
+                    transport=transport,
+                    stream_id=message.stream_id,
+                )
             except RemoteError as exc:
                 code = exc.code or "internal_error"
                 args = exc.args_data
@@ -600,7 +685,12 @@ class AgentServer:
                 pass
 
     def _execute(
-        self, op: str, params: dict[str, Any]
+        self,
+        op: str,
+        params: dict[str, Any],
+        *,
+        transport: MessageTransport | None = None,
+        stream_id: int = 0,
     ) -> tuple[dict[str, Any], bytes]:
         if op == "roots_list":
             roots = [
@@ -645,14 +735,27 @@ class AgentServer:
                 self.config, alias, values["subpath"]
             )
             rules = ExcludeRules(values["rules"])
+            progress = (
+                _HashRpcProgress(transport, stream_id)
+                if transport is not None
+                else None
+            )
             try:
                 with locked_roots([resolved.target_dir]):
+                    if progress is not None:
+                        progress.send_scanning()
                     build = hash_root(
                         resolved.target_dir,
                         values["role"],
                         rules,
                         rehash=values["rehash"],
                         jobs=values["jobs"],
+                        progress=progress,
+                        cancel_event=(
+                            progress.cancel_event
+                            if progress is not None
+                            else None
+                        ),
                     )
             except LockError as exc:
                 raise RemoteError(
@@ -660,6 +763,8 @@ class AgentServer:
                     code="lock_busy",
                     args={"root": alias},
                 ) from exc
+            if progress is not None:
+                progress.finish()
             return (
                 {
                     "role": values["role"].value,
