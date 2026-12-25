@@ -1,6 +1,6 @@
 [project]
 name = "qfs"
-version = "0.1.0"
+dynamic = ["version"]
 description = "QuickFileSync - 基于 BLAKE3 内容哈希的本地增量文件同步工具"
 readme = "README.md"
 license = "Apache-2.0"
@@ -32,6 +32,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/qfs"]
+
+[tool.hatch.version]
+path = "src/qfs/__init__.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
