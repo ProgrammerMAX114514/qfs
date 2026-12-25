@@ -22,7 +22,7 @@ import re
 import sys
 from collections.abc import Sequence
 
-from qfs import __version__
+from qfs import __version__  # noqa: F401  (re-exported for compatibility)
 from qfs.errors import QfsError, UsageError
 from qfs.exclude import ExcludeRules
 from qfs.fs import ensure_roots_distinct, locked_roots, validate_root
@@ -45,8 +45,32 @@ from qfs.snapshot_store import load_plan_input, snapshot_warning_messages
 from qfs.sync import emit_plan, sync_roots
 from qfs.tables import load_snapshot
 from qfs.ui import HashProgressUI
+from qfs.versioning import format_version_line
 
 _LANGUAGE_METAVAR = "{auto,en_US,zh_CN,zh_TW,zh_HK}"
+
+
+class _VersionAction(argparse.Action):
+    """Print the runtime version line, lazily including git build info."""
+
+    def __init__(
+        self,
+        option_strings,
+        dest=argparse.SUPPRESS,
+        default=argparse.SUPPRESS,
+        help=None,
+    ) -> None:
+        super().__init__(
+            option_strings=option_strings,
+            dest=dest,
+            default=default,
+            nargs=0,
+            help=help,
+        )
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        parser._print_message(format_version_line() + "\n", sys.stdout)
+        parser.exit(0)
 
 
 def _positive_int(text: str) -> int:
@@ -172,8 +196,7 @@ def build_parser(
     parser._optionals.title = tr("选项")
     parser.add_argument(
         "--version",
-        action="version",
-        version=f"qfs {__version__}",
+        action=_VersionAction,
         help=tr("显示版本号并退出"),
     )
     _add_color_option(parser, top=True)
