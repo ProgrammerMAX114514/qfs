@@ -22,6 +22,9 @@ qfs = "qfs.cli:main"
 dev = [
     "pytest>=8.0",
 ]
+build = [
+    "pyinstaller==6.22.3",
+]
 
 [build-system]
 requires = ["hatchling"]
