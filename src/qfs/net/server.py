@@ -50,6 +50,7 @@ from qfs.net.identity import (
     ensure_private_dir,
     load_or_create_identity,
 )
+from qfs.net.execution import AgentExecution, serve_execution
 from qfs.net.pairing import (
     PairingManager,
     server_pair_handshake,
@@ -142,8 +143,14 @@ class AgentServer:
         state_dir: Path | None = None,
         host: str | None = None,
         port: int | None = None,
+        checkpoint_bytes: int | None = None,
+        checkpoint_seconds: float | None = None,
+        max_streams: int = 64,
     ) -> None:
         self.config = config
+        self.checkpoint_bytes = checkpoint_bytes
+        self.checkpoint_seconds = checkpoint_seconds
+        self.max_streams = max(1, int(max_streams))
         self.state_dir = ensure_private_dir(
             state_dir if state_dir is not None else agent_state_dir()
         )
@@ -384,14 +391,82 @@ class AgentServer:
                     transport, message.stream_id, "invalid_request"
                 )
                 continue
-            if body:
+            op = header.get("op")
+            params = header.get("params")
+            if not isinstance(op, str) or not isinstance(params, dict):
                 self._send_error(
                     transport, message.stream_id, "invalid_request"
                 )
                 continue
-            op = header.get("op")
-            params = header.get("params")
-            if not isinstance(op, str) or not isinstance(params, dict):
+            if op == "exec_begin":
+                alias_hint = (
+                    params.get("alias")
+                    if isinstance(params.get("alias"), str)
+                    else None
+                )
+                subpath_hint = (
+                    params.get("subpath")
+                    if isinstance(params.get("subpath"), str)
+                    else ""
+                )
+                try:
+                    execution = AgentExecution.begin(
+                        self,
+                        client_id=client_id,
+                        params=params,
+                        body=body,
+                    )
+                except RemoteError as exc:
+                    code = exc.code or "internal_error"
+                    self._send_error(
+                        transport,
+                        message.stream_id,
+                        code,
+                        exc.args_data,
+                    )
+                    try:
+                        self.audit.write(
+                            operation=op,
+                            result="denied"
+                            if code == "permission_denied"
+                            else "error",
+                            device=client_id,
+                            alias=alias_hint,
+                            subpath=subpath_hint,
+                            error_code=code,
+                        )
+                    except OSError:
+                        pass
+                    continue
+                except Exception:
+                    self._send_error(
+                        transport, message.stream_id, "internal_error"
+                    )
+                    try:
+                        self.audit.write(
+                            operation=op,
+                            result="error",
+                            device=client_id,
+                            alias=alias_hint,
+                            subpath=subpath_hint,
+                            error_code="internal_error",
+                        )
+                    except OSError:
+                        pass
+                    continue
+                try:
+                    ok_header = {"ok": True, **execution.safe_state()}
+                    transport.send_message(
+                        FrameType.RESPONSE,
+                        message.stream_id,
+                        pack_envelope(ok_header),
+                    )
+                except RemoteError:
+                    execution.close()
+                    return
+                serve_execution(self, transport, execution)
+                return
+            if body:
                 self._send_error(
                     transport, message.stream_id, "invalid_request"
                 )

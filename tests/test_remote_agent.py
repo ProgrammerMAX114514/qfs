@@ -277,8 +277,10 @@ def test_remote_dry_run_refresh_delete_preview_and_option_errors(
         code, out, err = _cli(
             ["sync", str(env.src), env.uri], capsys
         )
-        assert code == 2
-        assert "仅支持 --dry-run" in err
+        assert code == 0, err
+        assert (env.dst / "a.txt").read_bytes() == b"new a"
+        assert (env.dst / "b.txt").read_bytes() == b"only src"
+        assert (env.dst / "extra.txt").read_bytes() == b"extra"
 
         code, out, err = _cli(
             [

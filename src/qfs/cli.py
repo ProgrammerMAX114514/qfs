@@ -39,7 +39,7 @@ from qfs.net.uri import is_remote_uri
 from qfs.output import ColorMode, Console
 from qfs.pager import show_pager
 from qfs.planner import build_plan
-from qfs.remote_sync import hash_remote, plan_remote, sync_remote_dry_run
+from qfs.remote_sync import hash_remote, plan_remote, sync_remote
 from qfs.sync import emit_plan, sync_roots
 from qfs.tables import load_snapshot
 from qfs.ui import HashProgressUI
@@ -223,7 +223,7 @@ def build_parser(
         description=tr(
             "完整同步：两端分别建表（独立进度）→ 对比 → 实时进度仪表盘传输 → "
             "可选镜像删除。目标端也可以使用 qfs://HOST[:PORT]/ALIAS[/SUBPATH]；"
-            "当前远端目标仅支持 --dry-run 预览。"
+            "远端目标同样支持推送写入、删除、冲突处理与断点续传。"
         ),
     )
     sync.add_argument(
@@ -708,20 +708,27 @@ def _command_sync(args: argparse.Namespace, console: Console) -> int:
         raise UsageError(tr("--use-existing-tables 与 --rehash 不能同时使用。"))
     rules = ExcludeRules(tuple(args.exclude))
     if is_remote_uri(args.dst):
-        if not args.dry_run:
-            raise UsageError(
-                tr("目前远端同步仅支持 --dry-run；写入目标的功能将在后续阶段提供。")
-            )
-        return sync_remote_dry_run(
+        confirm = None
+        if not args.yes and not args.dry_run and console.is_in_tty():
+
+            def confirm(message: str) -> bool:
+                return _ask_confirmation(console, message)
+
+        return sync_remote(
             args.src,
             args.dst,
             rules,
             delete=args.delete,
             force=args.force,
             no_quarantine=args.no_quarantine,
+            dry_run=args.dry_run,
+            yes=args.yes,
             rehash=args.rehash,
             use_existing_tables=args.use_existing_tables,
             jobs=args.jobs,
+            retries=args.retries,
+            resume=not args.no_resume,
+            confirm=confirm,
             console=console,
         )
     if args.use_existing_tables:

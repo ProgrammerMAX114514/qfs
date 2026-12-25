@@ -65,6 +65,23 @@ _REMOTE_ERROR_KEYS = {
     "invalid_request": "远端请求格式无效。",
     "unpaired": "尚未与该远端设备配对。",
     "internal_error": "远端内部错误。",
+    "plan_invalid": "远端拒绝执行计划：存在未解决的路径类型冲突或无法安全移除的障碍。",
+    "plan_mismatch": "远端重新生成的计划与发送端计划不一致，请重新运行。",
+    "stale_plan": "目标端哈希表在规划后发生变化，请重新运行。",
+    "unfinished_execution": (
+        "目标端存在未完成或失败的历史执行记录；"
+        "请重新哈希后再执行，不能复用旧表。"
+    ),
+    "insufficient_space": "远端目标可用空间不足：至少还需 {size}。",
+    "audit_failed": "无法写入审计日志，已拒绝执行。",
+    "create_dir_failed": "远端无法创建目标目录。",
+    "receive_prepare_failed": "远端无法准备接收文件。",
+    "invalid_job": "传输项与已确认的计划不一致。",
+    "digest_mismatch": "远端校验 BLAKE3 摘要不一致。",
+    "size_mismatch": "远端上传数据长度不完整。",
+    "commit_failed": "远端无法提交目标文件。",
+    "write_failed": "远端写入目标文件失败。",
+    "too_many_streams": "远端并发上传流过多，请稍后重试。",
 }
 
 
@@ -146,10 +163,11 @@ class RemoteSession:
         params: dict[str, Any],
         *,
         timeout: float | None = None,
+        body: bytes = b"",
     ) -> tuple[dict[str, Any], bytes]:
         stream_id = self._next_stream
         self._next_stream += 2
-        request = pack_envelope({"op": op, "params": params})
+        request = pack_envelope({"op": op, "params": params}, body)
         self.transport.send_message(FrameType.REQUEST, stream_id, request)
         if timeout is not None:
             self._tls.settimeout(timeout)

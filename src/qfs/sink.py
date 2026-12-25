@@ -264,6 +264,8 @@ class LocalFileSink:
         *,
         resume: bool = True,
         checkpoint: Callable[[], None] | None = None,
+        checkpoint_bytes: int | None = None,
+        checkpoint_seconds: float | None = None,
     ) -> None:
         self.dst_root = dst_root
         self.item = item
@@ -272,6 +274,18 @@ class LocalFileSink:
         self.target_key = item.target_path_key or self.entry.path_key
         self.resume = bool(resume)
         self._checkpoint_cb = checkpoint
+        self._checkpoint_bytes = max(
+            1,
+            int(CHECKPOINT_BYTES if checkpoint_bytes is None else checkpoint_bytes),
+        )
+        self._checkpoint_seconds = max(
+            0.001,
+            float(
+                CHECKPOINT_SECONDS
+                if checkpoint_seconds is None
+                else checkpoint_seconds
+            ),
+        )
         self._entry_valid()
         ensure_safe_parents(dst_root, self.target_rel)
         self.target = fs_join(dst_root, self.target_rel)
@@ -379,9 +393,9 @@ class LocalFileSink:
         if self._handle is None:
             return False
         current = time.monotonic() if now is None else now
-        if self._since_checkpoint >= CHECKPOINT_BYTES or (
+        if self._since_checkpoint >= self._checkpoint_bytes or (
             self._since_checkpoint > 0
-            and current - self._last_checkpoint >= CHECKPOINT_SECONDS
+            and current - self._last_checkpoint >= self._checkpoint_seconds
         ):
             self.checkpoint(force=True, now=current)
             return True
@@ -475,3 +489,20 @@ class LocalFileSink:
         return valid_committed(
             self.meta_path, self.part_path, self.job_key, self.entry
         ) or 0
+
+
+def saved_bytes_for_item(dst_root: Path, item: TransferItem) -> int:
+    """Read a validated resume offset without creating a receiver."""
+    entry = item.entry
+    try:
+        partial_dir = ensure_state_subdir(dst_root, "partial")
+        key = job_key_for(entry)
+        committed = valid_committed(
+            partial_dir / f"{key}.json",
+            partial_dir / f"{key}.part",
+            key,
+            entry,
+        )
+    except (OSError, TransferError, RootError):
+        return 0
+    return committed or 0

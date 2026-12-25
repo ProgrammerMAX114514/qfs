@@ -896,36 +896,49 @@ def finalize_plan(
             validation_error = str(exc)
         else:
             obstacles = list(plan.conflicts)
-            obstacle_keys = [c.path_key for c in obstacles]
-            plan.deletions = [
-                entry
-                for entry in plan.deletions
-                if not any(
-                    deletion_inside_obstacle(entry.path_key, obstacle)
-                    for obstacle in obstacle_keys
-                )
-            ]
-            planned_transfer_keys = {
-                item.entry.path_key for item in plan.transfers
-            }
-            for conflict in obstacles:
-                if conflict.src_kind is not EntryKind.FILE:
-                    continue
-                if conflict.path_key in planned_transfer_keys:
-                    continue
-                src_entry = src_snapshot.entries.get(conflict.path_key)
-                if src_entry is None or src_entry.kind is not EntryKind.FILE:
-                    raise PlanError(
-                        tr("冲突源条目已缺失：{path}").format(
-                            path=conflict.rel_path
-                        )
-                    )
-                plan.transfers.append(
-                    TransferItem(entry=src_entry, overwrite=False)
-                )
-                planned_transfer_keys.add(conflict.path_key)
-            plan.transfers.sort(key=lambda item: item.entry.rel_path)
+            apply_obstacles_plan(plan, src_snapshot, obstacles)
     return plan, obstacles, validation_error
+
+
+def apply_obstacles_plan(
+    plan: SyncPlan,
+    src_snapshot: HashSnapshot,
+    obstacles: list[Conflict],
+) -> None:
+    """Adjust a plan for authorized obstacle handling (shared by client/agent)."""
+    obstacle_keys = [c.path_key for c in obstacles]
+    plan.deletions = [
+        entry
+        for entry in plan.deletions
+        if not any(
+            deletion_inside_obstacle(entry.path_key, obstacle)
+            for obstacle in obstacle_keys
+        )
+    ]
+    planned_transfer_keys = {
+        item.target_path_key or item.entry.path_key for item in plan.transfers
+    }
+    by_rel = {entry.rel_path: entry for entry in src_snapshot.entries.values()}
+    for conflict in obstacles:
+        if conflict.src_kind is not EntryKind.FILE:
+            continue
+        if conflict.path_key in planned_transfer_keys:
+            continue
+        src_entry = by_rel.get(conflict.rel_path)
+        if src_entry is None or src_entry.kind is not EntryKind.FILE:
+            raise PlanError(
+                tr("冲突源条目已缺失：{path}").format(path=conflict.rel_path)
+            )
+        plan.transfers.append(
+            TransferItem(
+                entry=src_entry,
+                overwrite=False,
+                target_rel_path=src_entry.rel_path,
+                target_path_key=conflict.path_key,
+            )
+        )
+        planned_transfer_keys.add(conflict.path_key)
+    plan.transfers.sort(key=lambda item: item.entry.rel_path)
 
 
 def prepare_sync(
