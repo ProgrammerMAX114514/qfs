@@ -2,11 +2,25 @@
 
 All notable changes to qfs are documented in this file.
 
-This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses PEP 440 canonical versions in package metadata (`0.1.0b0`) together with Git release tags such as `0.1.0-beta`.
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses PEP 440 canonical versions in package metadata (`0.1.0b1`) together with Git release tags such as `0.1.0-beta.1`.
 
 ## [Unreleased]
 
 Nothing yet.
+
+## [0.1.0-beta.1] - 2026-12-25
+
+### Added
+
+- Remote hash progress streaming: the agent reports scanning, hashing, and completion over the existing TLS connection, and the sender shows dual source/destination hash rows with rate and ETA.
+- Parallel hash tables for remote targets: the source table and the agent-side destination table are built at the same time, and a remote failure or a sender cancellation stops the other side immediately.
+- Manual transfer concurrency: the arrow keys raise or lower the worker count, and manual mode disables the adaptive scheduler until the speed mode is switched again.
+- Stable dashboard layout: column widths depend only on the terminal width, and file names are trimmed to a fixed length by keeping the final extension and splitting the remaining budget between the head and the tail.
+- Retry indicator: files that are being retried show their attempt counter (for example `2/3`) next to the thread id in the dashboard.
+
+### Changed
+
+- The remote hash RPC now carries `hash_progress` control frames, so a sender only sees remote hash progress when it talks to an agent of the same or a newer version.
 
 ## [0.1.0-beta] - 2026-12-25
 

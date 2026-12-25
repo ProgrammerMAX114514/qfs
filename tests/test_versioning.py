@@ -245,12 +245,15 @@ def _copy_release_docs(root: Path) -> None:
         "CHANGELOG.md",
         "CHANGELOG.zh-CN.md",
         "SECURITY.md",
-        ".github/release-notes/0.1.0-beta.md",
-        ".github/release-notes/0.1.0-beta.zh-CN.md",
     ):
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / name, target)
+    notes_dir = REPO_ROOT / ".github" / "release-notes"
+    for source in sorted(notes_dir.glob("*.md")):
+        target = root / ".github" / "release-notes" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
 
 
 def test_repository_release_docs_are_consistent() -> None:
@@ -292,10 +295,13 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
     assert "日期不一致" in errors_for("wrong-date", wrong_zh_date)
 
     def wrong_readme(root: Path) -> None:
+        from qfs.versioning import tag_from_version
+
+        current = tag_from_version(__version__)
         path = root / "README.md"
         path.write_text(
             path.read_text(encoding="utf-8").replace(
-                "当前版本：**0.1.0-beta**", "当前版本：**0.1.0-rc.1**"
+                f"当前版本：**{current}**", "当前版本：**0.1.0-rc.1**"
             ),
             encoding="utf-8",
         )
@@ -303,12 +309,15 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
     assert "README.md 当前版本标签不一致" in errors_for("readme", wrong_readme)
 
     def drop_security_row(root: Path) -> None:
+        from qfs.versioning import tag_from_version
+
+        current = tag_from_version(__version__)
         path = root / "SECURITY.md"
         path.write_text(
             "\n".join(
                 line
                 for line in path.read_text(encoding="utf-8").splitlines()
-                if "0.1.0-beta" not in line
+                if current not in line
             )
             + "\n",
             encoding="utf-8",
@@ -319,11 +328,14 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
     )
 
     def add_todo(root: Path) -> None:
-        path = root / ".github/release-notes/0.1.0-beta.zh-CN.md"
+        from qfs.versioning import tag_from_version
+
+        current = tag_from_version(__version__)
+        path = root / f".github/release-notes/{current}.zh-CN.md"
         path.write_text(
             path.read_text(encoding="utf-8").replace(
-                "- 本地同步保持默认路径",
-                "- TODO 本地同步保持默认路径",
+                "- 无需数据迁移：哈希表、检查点、执行记录与隔离区仍沿用 `<root>/.qfs` 下的既有结构。",
+                "- TODO 无需数据迁移：哈希表、检查点、执行记录与隔离区仍沿用 `<root>/.qfs` 下的既有结构。",
             ),
             encoding="utf-8",
         )
@@ -331,16 +343,22 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
     assert "未填占位" in errors_for("todo", add_todo)
 
     def remove_zh_notes(root: Path) -> None:
-        (root / ".github/release-notes/0.1.0-beta.zh-CN.md").unlink()
+        from qfs.versioning import tag_from_version
+
+        current = tag_from_version(__version__)
+        (root / f".github/release-notes/{current}.zh-CN.md").unlink()
 
     assert "无法读取" in errors_for("missing-notes", remove_zh_notes)
 
     def wrong_latest(root: Path) -> None:
+        from qfs.versioning import tag_from_version
+
+        current = tag_from_version(__version__)
         path = root / "CHANGELOG.md"
         path.write_text(
             path.read_text(encoding="utf-8").replace(
-                "## [0.1.0-beta] - 2026-12-25",
-                "## [0.1.0-beta.1] - 2026-12-25",
+                f"## [{current}] - 2026-12-25",
+                "## [0.1.0-beta.9] - 2026-12-25",
             ),
             encoding="utf-8",
         )
