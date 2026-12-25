@@ -2366,6 +2366,77 @@ def _load_catalog() -> None:
     _register("保存会话失败：{error}", en="Failed to save session: {error}", tw="儲存會話失敗：{error}", hk="儲存會話失敗：{error}")
     _register("找不到会话：{name}", en="Session not found: {name}", tw="找不到會話：{name}", hk="找不到會話：{name}")
 
+    # ---- portable snapshots and path profiles ----
+    _register(
+        "源端多个路径在目标端路径规则下映射到同一位置：{first} 与 {second}",
+        en="Multiple source paths map to the same destination location under the destination path rules: {first} and {second}",
+        tw="來源端多個路徑在目標端路徑規則下對應到同一位置：{first} 與 {second}",
+        hk="來源端多個路徑在目標端路徑規則下對應到同一位置：{first} 與 {second}",
+    )
+    _register(
+        "目标端哈希表在目标路径规则下存在重复路径：{first} 与 {second}",
+        en="The destination hash table contains duplicate paths under the destination path rules: {first} and {second}",
+        tw="目標端雜湊表在目標路徑規則下存在重複路徑：{first} 與 {second}",
+        hk="目標端雜湊表在目標路徑規則下存在重複路徑：{first} 與 {second}",
+    )
+    _register(
+        "目标端路径规则下存在重复路径：{first} 与 {second}",
+        en="Duplicate paths under the destination path rules: {first} and {second}",
+        tw="目標端路徑規則下存在重複路徑：{first} 與 {second}",
+        hk="目標端路徑規則下存在重複路徑：{first} 與 {second}",
+    )
+    _register(
+        "不支持的路径规则：{profile}",
+        en="Unsupported path profile: {profile}",
+        tw="不支援的路徑規則：{profile}",
+        hk="不支援的路徑規則：{profile}",
+    )
+    _register("可移植快照字段过长。", en="Portable snapshot field is too long.", tw="可攜式快照欄位過長。", hk="可攜式快照欄位過長。")
+    _register("可移植快照条目包含负数大小。", en="Portable snapshot entry has a negative size.", tw="可攜式快照項目包含負數大小。", hk="可攜式快照項目包含負數大小。")
+    _register("可移植快照文件摘要长度无效。", en="Portable snapshot file digest length is invalid.", tw="可攜式快照檔案摘要長度無效。", hk="可攜式快照檔案摘要長度無效。")
+    _register(
+        "可移植快照不得包含保留路径：{path}",
+        en="Portable snapshot must not contain reserved path: {path}",
+        tw="可攜式快照不得包含保留路徑：{path}",
+        hk="可攜式快照不得包含保留路徑：{path}",
+    )
+    _register(
+        "可移植快照文件条目不完整：{path}",
+        en="Portable snapshot file entry is incomplete: {path}",
+        tw="可攜式快照檔案項目不完整：{path}",
+        hk="可攜式快照檔案項目不完整：{path}",
+    )
+    _register(
+        "可移植快照非文件条目不应带有摘要：{path}",
+        en="Portable snapshot non-file entry must not carry a digest: {path}",
+        tw="可攜式快照非檔案項目不應帶有摘要：{path}",
+        hk="可攜式快照非檔案項目不應帶有摘要：{path}",
+    )
+    _register("可移植快照条目类型无效：{kind}", en="Invalid portable snapshot entry kind: {kind}", tw="可攜式快照項目類型無效：{kind}", hk="可攜式快照項目類型無效：{kind}")
+    _register("可移植快照角色无效：{role}", en="Invalid portable snapshot role: {role}", tw="可攜式快照角色無效：{role}", hk="可攜式快照角色無效：{role}")
+    _register("可移植快照创建时间无效。", en="Portable snapshot creation time is invalid.", tw="可攜式快照建立時間無效。", hk="可攜式快照建立時間無效。")
+    _register("可移植快照条目未按规定顺序排列。", en="Portable snapshot entries are not in canonical order.", tw="可攜式快照項目未依規定順序排列。", hk="可攜式快照項目未依規定順序排列。")
+    _register("可移植快照排除规则格式无效。", en="Portable snapshot exclude rules format is invalid.", tw="可攜式快照排除規則格式無效。", hk="可攜式快照排除規則格式無效。")
+    _register("可移植快照排除规则不是规范格式。", en="Portable snapshot exclude rules are not canonical.", tw="可攜式快照排除規則不是規範格式。", hk="可攜式快照排除規則不是規範格式。")
+    _register("可移植快照排除规则校验和不匹配。", en="Portable snapshot exclude rules checksum mismatch.", tw="可攜式快照排除規則校驗和不符。", hk="可攜式快照排除規則校驗和不符。")
+    _register("快照排除规则与规范格式不一致。", en="Snapshot exclude rules do not match the canonical form.", tw="快照排除規則與規範格式不一致。", hk="快照排除規則與規範格式不一致。")
+    _register("快照排除规则校验和不匹配。", en="Snapshot exclude rules checksum mismatch.", tw="快照排除規則校驗和不符。", hk="快照排除規則校驗和不符。")
+    _register("可移植快照超出大小限制。", en="Portable snapshot exceeds the size limit.", tw="可攜式快照超出大小限制。", hk="可攜式快照超出大小限制。")
+    _register("可移植快照内容摘要不一致。", en="Portable snapshot content digest mismatch.", tw="可攜式快照內容摘要不一致。", hk="可攜式快照內容摘要不一致。")
+    _register("可移植快照数据被截断。", en="Portable snapshot data is truncated.", tw="可攜式快照資料被截斷。", hk="可攜式快照資料被截斷。")
+    _register("可移植快照文本编码无效。", en="Portable snapshot text encoding is invalid.", tw="可攜式快照文字編碼無效。", hk="可攜式快照文字編碼無效。")
+    _register("可移植快照字段标志无效。", en="Portable snapshot field flag is invalid.", tw="可攜式快照欄位旗標無效。", hk="可攜式快照欄位旗標無效。")
+    _register("可移植快照数据不完整。", en="Portable snapshot data is incomplete.", tw="可攜式快照資料不完整。", hk="可攜式快照資料不完整。")
+    _register("可移植快照标识或版本无效。", en="Portable snapshot magic or version is invalid.", tw="可攜式快照標識或版本無效。", hk="可攜式快照標識或版本無效。")
+    _register("可移植快照选项无效。", en="Portable snapshot flags are invalid.", tw="可攜式快照選項無效。", hk="可攜式快照選項無效。")
+    _register("可移植快照长度字段不一致。", en="Portable snapshot length fields do not match.", tw="可攜式快照長度欄位不一致。", hk="可攜式快照長度欄位不一致。")
+    _register("可移植快照解压失败。", en="Failed to decompress portable snapshot.", tw="可攜式快照解壓縮失敗。", hk="可攜式快照解壓縮失敗。")
+    _register("可移植快照内容摘要不匹配。", en="Portable snapshot content digest does not match.", tw="可攜式快照內容摘要不符。", hk="可攜式快照內容摘要不符。")
+    _register("不支持的可移植快照版本：{version}", en="Unsupported portable snapshot version: {version}", tw="不支援的可攜式快照版本：{version}", hk="不支援的可攜式快照版本：{version}")
+    _register("可移植快照条目数量超出限制。", en="Portable snapshot entry count exceeds the limit.", tw="可攜式快照項目數量超出限制。", hk="可攜式快照項目數量超出限制。")
+    _register("可移植快照路径过长。", en="Portable snapshot path is too long.", tw="可攜式快照路徑過長。", hk="可攜式快照路徑過長。")
+    _register("可移植快照包含多余的尾部数据。", en="Portable snapshot contains trailing data.", tw="可攜式快照包含多餘的尾部資料。", hk="可攜式快照包含多餘的尾部資料。")
+
     for key, values in _TRANSLATIONS.items():
         _EN[key] = values["en_US"]
         _ZH_TW[key] = values["zh_TW"]

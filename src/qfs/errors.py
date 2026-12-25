@@ -39,6 +39,14 @@ class TableError(QfsError):
     """Hash table is missing, corrupt, or incompatible."""
 
 
+class PortableError(QfsError):
+    """Portable snapshot encoding, decoding, or conversion failed."""
+
+
+class RemoteError(QfsError):
+    """A remote agent operation failed or could not be authenticated."""
+
+
 class ScanError(QfsError):
     """A scan or hash pass could not produce a complete snapshot."""
 

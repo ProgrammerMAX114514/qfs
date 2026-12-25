@@ -20,7 +20,6 @@ import errno
 import os
 import shutil
 import stat
-import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,6 +29,7 @@ from qfs.errors import LockError, RootError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.models import Entry, EntryKind
+from qfs.pathprofiles import PathProfile, compute_path_key
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
@@ -47,12 +47,9 @@ def api_path(path: str | os.PathLike[str]) -> str:
     return "\\\\?\\" + absolute
 
 
-def make_path_key(rel_path: str) -> str:
-    """Return the platform identity key for a root-relative POSIX path."""
-    normalized = unicodedata.normalize("NFC", rel_path)
-    if os.name == "nt":
-        return normalized.lower()
-    return normalized
+def make_path_key(rel_path: str, profile: PathProfile | None = None) -> str:
+    """Return the identity key for a root-relative POSIX path."""
+    return compute_path_key(rel_path, profile)
 
 
 def validate_rel_path(rel_path: str) -> None:

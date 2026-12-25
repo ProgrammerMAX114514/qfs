@@ -27,6 +27,46 @@ from qfs.models import (
     SyncPlan,
     TransferItem,
 )
+from qfs.pathprofiles import PathProfile, default_profile, resolve_profile
+
+
+def _target_profile(
+    dst: HashSnapshot, explicit: PathProfile | None
+) -> PathProfile:
+    if explicit is not None:
+        return explicit
+    if dst.profile:
+        return resolve_profile(dst.profile)
+    return default_profile()
+
+
+def _index_for_target(
+    entries: dict[str, Entry],
+    profile: PathProfile,
+    *,
+    side: str,
+) -> dict[str, Entry]:
+    indexed: dict[str, Entry] = {}
+    for entry in entries.values():
+        key = profile.key(entry.rel_path)
+        existing = indexed.get(key)
+        if existing is not None and existing.rel_path != entry.rel_path:
+            if side == "src":
+                raise PlanError(
+                    tr(
+                        "源端多个路径在目标端路径规则下映射到同一位置："
+                        "{first} 与 {second}"
+                    ).format(
+                        first=existing.rel_path, second=entry.rel_path
+                    )
+                )
+            raise PlanError(
+                tr(
+                    "目标端哈希表在目标路径规则下存在重复路径：{first} 与 {second}"
+                ).format(first=existing.rel_path, second=entry.rel_path)
+            )
+        indexed[key] = entry
+    return indexed
 
 
 def validate_snapshot_pair(src: HashSnapshot, dst: HashSnapshot) -> None:
@@ -54,25 +94,31 @@ def build_plan(
     dst: HashSnapshot,
     *,
     delete: bool = False,
+    target_profile: PathProfile | None = None,
 ) -> SyncPlan:
     validate_snapshot_pair(src, dst)
+    profile = _target_profile(dst, target_profile)
+    src_entries = _index_for_target(src.entries, profile, side="src")
+    dst_entries = _index_for_target(dst.entries, profile, side="dst")
     plan = SyncPlan()
     source_specials = tuple(
-        entry.path_key
-        for entry in src.entries.values()
+        key
+        for key, entry in src_entries.items()
         if entry.kind is EntryKind.SPECIAL
     )
-    all_keys = set(src.entries) | set(dst.entries)
+    all_keys = set(src_entries) | set(dst_entries)
     ordered = sorted(
         all_keys,
         key=lambda key: (
-            (src.entries.get(key) or dst.entries[key]).rel_path
+            (
+                src_entries.get(key) or dst_entries[key]
+            ).rel_path
         ),
     )
 
     for key in ordered:
-        s = src.entries.get(key)
-        d = dst.entries.get(key)
+        s = src_entries.get(key)
+        d = dst_entries.get(key)
 
         if s is not None and s.kind is EntryKind.SPECIAL:
             plan.special_skips.append(s)
@@ -93,7 +139,14 @@ def build_plan(
             if s.kind is EntryKind.DIR:
                 plan.mkdirs.append(s)
             elif s.kind is EntryKind.FILE:
-                plan.transfers.append(TransferItem(entry=s, overwrite=False))
+                plan.transfers.append(
+                    TransferItem(
+                        entry=s,
+                        overwrite=False,
+                        target_rel_path=s.rel_path,
+                        target_path_key=key,
+                    )
+                )
             continue
 
         if d.kind is EntryKind.SPECIAL:
@@ -114,7 +167,14 @@ def build_plan(
             if s.digest is not None and s.digest == d.digest:
                 plan.noop_files += 1
             else:
-                plan.transfers.append(TransferItem(entry=s, overwrite=True))
+                plan.transfers.append(
+                    TransferItem(
+                        entry=s,
+                        overwrite=True,
+                        target_rel_path=d.rel_path,
+                        target_path_key=key,
+                    )
+                )
             continue
 
         plan.conflicts.append(
