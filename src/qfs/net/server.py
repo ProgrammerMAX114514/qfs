@@ -1,0 +1,646 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Foreground qfs agent server: TLS listener, pairing, and read-only RPCs."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import socket
+import ssl
+import stat
+import threading
+from pathlib import Path
+from typing import Any
+
+from qfs.agent_config import AgentConfig, resolve_target
+from qfs.errors import (
+    LockError,
+    PlanError,
+    PortableError,
+    ProtocolError,
+    QfsError,
+    RemoteError,
+    RootError,
+    ScanError,
+    TableError,
+    UsageError,
+)
+from qfs.exclude import ExcludeRules
+from qfs.fs import _stat_is_reparse, api_path, locked_roots
+from qfs.hashing import hash_root
+from qfs.i18n import tr
+from qfs.models import Role
+from qfs.net.audit import AuditLog
+from qfs.net.identity import (
+    TrustedClients,
+    agent_state_dir,
+    ensure_private_dir,
+    load_or_create_identity,
+)
+from qfs.net.pairing import (
+    PairingManager,
+    server_pair_handshake,
+)
+from qfs.net.permissions import RootMode, mode_allows
+from qfs.net.protocol import FrameType, pack_envelope, unpack_envelope
+from qfs.net.transport import (
+    ALPN_PAIR,
+    ALPN_SESSION,
+    MessageTransport,
+    accept_server_tls,
+    create_server_ssl_context,
+)
+from qfs.portable import encode_snapshot, from_hash_snapshot
+from qfs.tables import load_snapshot, table_exists
+
+
+def _require_mode(
+    config: AgentConfig, alias: str, required: RootMode
+) -> RootMode:
+    root = config.root(alias)
+    if root is None:
+        raise RemoteError(
+            tr("远端不存在根别名：{alias}").format(alias=alias),
+            code="root_not_found",
+            args={"alias": alias},
+        )
+    if not mode_allows(root.mode, required):
+        raise RemoteError(
+            tr("远端根“{root}”权限不足：需要 {required} 权限。").format(
+                root=alias, required=required.value
+            ),
+            code="permission_denied",
+            args={"root": alias, "required": required.value},
+        )
+    return root.mode
+
+
+def _require_str(params: dict[str, Any], key: str, *, max_len: int = 4096) -> str:
+    value = params.get(key)
+    if not isinstance(value, str) or len(value) > max_len:
+        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+    return value
+
+
+def _optional_str(
+    params: dict[str, Any], key: str, *, default: str = "", max_len: int = 4096
+) -> str:
+    if key not in params or params[key] is None:
+        return default
+    return _require_str(params, key, max_len=max_len)
+
+
+def _validate_hash_params(params: dict[str, Any]) -> dict[str, Any]:
+    alias = _require_str(params, "alias", max_len=128)
+    subpath = _optional_str(params, "subpath", max_len=4096)
+    role_text = _require_str(params, "role", max_len=8)
+    if role_text not in ("src", "dst"):
+        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+    raw_rules = params.get("rules", [])
+    if not isinstance(raw_rules, list) or not all(
+        isinstance(item, str) for item in raw_rules
+    ):
+        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+    rehash = params.get("rehash", False)
+    if not isinstance(rehash, bool):
+        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+    jobs = params.get("jobs")
+    if jobs is not None and (
+        not isinstance(jobs, int) or isinstance(jobs, bool) or jobs < 1
+    ):
+        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+    return {
+        "alias": alias,
+        "subpath": subpath,
+        "role": Role(role_text),
+        "rules": tuple(raw_rules),
+        "rehash": rehash,
+        "jobs": jobs,
+    }
+
+
+class AgentServer:
+    """TCP+TLS 1.3 listener implementing the qfs remote agent protocol."""
+
+    def __init__(
+        self,
+        config: AgentConfig,
+        *,
+        state_dir: Path | None = None,
+        host: str | None = None,
+        port: int | None = None,
+    ) -> None:
+        self.config = config
+        self.state_dir = ensure_private_dir(
+            state_dir if state_dir is not None else agent_state_dir()
+        )
+        self.identity = load_or_create_identity(self.state_dir)
+        self.trusted = TrustedClients(self.state_dir)
+        self.invitations = PairingManager()
+        self.audit = AuditLog(self.state_dir)
+        self._listen_host = host if host is not None else config.listen_host
+        self._listen_port = int(port if port is not None else config.listen_port)
+        self._server_sock: socket.socket | None = None
+        self._bound_port: int | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._connections: set[socket.socket] = set()
+        self._connections_lock = threading.Lock()
+
+    @property
+    def address(self) -> tuple[str, int]:
+        return (
+            self._listen_host,
+            self._bound_port
+            if self._bound_port is not None
+            else self._listen_port,
+        )
+
+    def bind(self) -> tuple[str, int]:
+        if self._server_sock is not None:
+            return self.address
+        family = socket.AF_INET6 if ":" in self._listen_host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((self._listen_host, self._listen_port))
+            sock.listen(16)
+            sock.settimeout(0.3)
+        except OSError as exc:
+            sock.close()
+            raise RemoteError(
+                tr("无法监听 {address}：{error}").format(
+                    address=f"{self._listen_host}:{self._listen_port}",
+                    error=exc,
+                )
+            ) from exc
+        self._server_sock = sock
+        self._bound_port = sock.getsockname()[1]
+        return self.address
+
+    def start_background(self) -> threading.Thread:
+        self.bind()
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._accept_loop, name="qfs-agent", daemon=True
+        )
+        self._thread.start()
+        return self._thread
+
+    def serve_forever(self) -> None:
+        self.bind()
+        self._accept_loop()
+
+    def wait(self, timeout: float | None = None) -> None:
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def stop(self) -> None:
+        self._stop.set()
+        sock = self._server_sock
+        self._server_sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        with self._connections_lock:
+            connections = list(self._connections)
+            self._connections.clear()
+        for conn in connections:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+
+    def __enter__(self) -> "AgentServer":
+        self.start_background()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()
+
+    def _accept_loop(self) -> None:
+        sock = self._server_sock
+        if sock is None:
+            return
+        while not self._stop.is_set():
+            try:
+                conn, _addr = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._stop.is_set():
+                    break
+                continue
+            self._track_connection(conn)
+            threading.Thread(
+                target=self._handle_connection,
+                args=(conn,),
+                daemon=True,
+            ).start()
+
+    def _track_connection(self, conn: socket.socket) -> None:
+        with self._connections_lock:
+            self._connections.add(conn)
+
+    def _untrack_connection(self, conn: socket.socket) -> None:
+        with self._connections_lock:
+            self._connections.discard(conn)
+
+    def _send_error(
+        self,
+        transport: MessageTransport,
+        stream_id: int,
+        code: str,
+        args: dict[str, Any] | None = None,
+    ) -> None:
+        header = {"ok": False, "error": {"code": code, "args": args or {}}}
+        try:
+            transport.send_message(
+                FrameType.RESPONSE, stream_id, pack_envelope(header)
+            )
+        except RemoteError:
+            pass
+
+    def _handle_connection(self, raw: socket.socket) -> None:
+        tls: ssl.SSLSocket | None = None
+        try:
+            context = create_server_ssl_context(
+                self.identity, self.trusted.cert_pems()
+            )
+            try:
+                tls = accept_server_tls(raw, context)
+            except (OSError, ssl.SSLError, RemoteError, ProtocolError):
+                return
+            self._track_connection(tls)
+            alpn = tls.selected_alpn_protocol()
+            if alpn == ALPN_PAIR:
+                outcome = server_pair_handshake(
+                    tls,
+                    identity=self.identity,
+                    trusted_clients=self.trusted,
+                    invitations=self.invitations,
+                )
+                result = "ok" if outcome.success else (
+                    "denied"
+                    if outcome.error_code
+                    in (
+                        "pairing_failed",
+                        "invitation_used",
+                        "invitation_expired",
+                        "no_invitation",
+                        "invitation_unavailable",
+                    )
+                    else "error"
+                )
+                try:
+                    self.audit.write(
+                        operation="pair",
+                        result=result,
+                        device=outcome.client_id,
+                        error_code=outcome.error_code,
+                    )
+                except OSError:
+                    pass
+                return
+            if alpn != ALPN_SESSION:
+                return
+            der = tls.getpeercert(binary_form=True)
+            transport = MessageTransport(tls)
+            if not isinstance(der, bytes) or not der:
+                self._send_error(transport, 0, "unpaired")
+                try:
+                    self.audit.write(
+                        operation="session", result="denied", error_code="unpaired"
+                    )
+                except OSError:
+                    pass
+                return
+            client_id = hashlib.sha256(der).hexdigest()
+            if not self.trusted.is_trusted(client_id):
+                self._send_error(transport, 0, "unpaired")
+                try:
+                    self.audit.write(
+                        operation="session",
+                        result="denied",
+                        device=client_id,
+                        error_code="unpaired",
+                    )
+                except OSError:
+                    pass
+                return
+            tls.settimeout(None)
+            self._serve_session(transport, client_id)
+        except (OSError, ssl.SSLError, RemoteError, ProtocolError):
+            pass
+        finally:
+            if tls is not None:
+                self._untrack_connection(tls)
+                try:
+                    tls.close()
+                except OSError:
+                    pass
+            self._untrack_connection(raw)
+            try:
+                raw.close()
+            except OSError:
+                pass
+
+    def _serve_session(
+        self, transport: MessageTransport, client_id: str
+    ) -> None:
+        while not self._stop.is_set():
+            try:
+                message = transport.recv_message()
+            except RemoteError:
+                return
+            if message.ftype is FrameType.CANCEL:
+                continue
+            if message.ftype is not FrameType.REQUEST:
+                self._send_error(transport, message.stream_id, "invalid_request")
+                continue
+            try:
+                header, body = unpack_envelope(message.payload)
+            except ProtocolError:
+                self._send_error(
+                    transport, message.stream_id, "invalid_request"
+                )
+                continue
+            if body:
+                self._send_error(
+                    transport, message.stream_id, "invalid_request"
+                )
+                continue
+            op = header.get("op")
+            params = header.get("params")
+            if not isinstance(op, str) or not isinstance(params, dict):
+                self._send_error(
+                    transport, message.stream_id, "invalid_request"
+                )
+                continue
+            alias = params.get("alias") if isinstance(params.get("alias"), str) else None
+            subpath = (
+                params.get("subpath")
+                if isinstance(params.get("subpath"), str)
+                else ""
+            )
+            try:
+                response_header, response_body = self._execute(op, params)
+            except RemoteError as exc:
+                code = exc.code or "internal_error"
+                args = exc.args_data
+                self._send_error(transport, message.stream_id, code, args)
+                try:
+                    self.audit.write(
+                        operation=op,
+                        result="denied" if code == "permission_denied" else "error",
+                        device=client_id,
+                        alias=alias,
+                        subpath=subpath,
+                        error_code=code,
+                    )
+                except OSError:
+                    pass
+                continue
+            except UsageError:
+                self._send_error(
+                    transport, message.stream_id, "invalid_path"
+                )
+                try:
+                    self.audit.write(
+                        operation=op,
+                        result="error",
+                        device=client_id,
+                        alias=alias,
+                        subpath=subpath,
+                        error_code="invalid_path",
+                    )
+                except OSError:
+                    pass
+                continue
+            except LockError:
+                self._send_error(
+                    transport,
+                    message.stream_id,
+                    "lock_busy",
+                    {"root": alias or ""},
+                )
+                try:
+                    self.audit.write(
+                        operation=op,
+                        result="error",
+                        device=client_id,
+                        alias=alias,
+                        subpath=subpath,
+                        error_code="lock_busy",
+                    )
+                except OSError:
+                    pass
+                continue
+            except TableError:
+                self._send_error(
+                    transport, message.stream_id, "table_error"
+                )
+                try:
+                    self.audit.write(
+                        operation=op,
+                        result="error",
+                        device=client_id,
+                        alias=alias,
+                        subpath=subpath,
+                        error_code="table_error",
+                    )
+                except OSError:
+                    pass
+                continue
+            except (ScanError, RootError, PortableError, QfsError):
+                code = "hash_failed" if op == "hash" else "internal_error"
+                self._send_error(transport, message.stream_id, code)
+                try:
+                    self.audit.write(
+                        operation=op,
+                        result="error",
+                        device=client_id,
+                        alias=alias,
+                        subpath=subpath,
+                        error_code=code,
+                    )
+                except OSError:
+                    pass
+                continue
+            except Exception:
+                self._send_error(
+                    transport, message.stream_id, "internal_error"
+                )
+                try:
+                    self.audit.write(
+                        operation=op,
+                        result="error",
+                        device=client_id,
+                        alias=alias,
+                        subpath=subpath,
+                        error_code="internal_error",
+                    )
+                except OSError:
+                    pass
+                continue
+            ok_header = dict(response_header)
+            ok_header["ok"] = True
+            try:
+                transport.send_message(
+                    FrameType.RESPONSE,
+                    message.stream_id,
+                    pack_envelope(ok_header, response_body),
+                )
+            except RemoteError:
+                return
+            try:
+                self.audit.write(
+                    operation=op,
+                    result="ok",
+                    device=client_id,
+                    alias=alias,
+                    subpath=subpath,
+                    bytes_transferred=len(response_body),
+                )
+            except OSError:
+                pass
+
+    def _execute(
+        self, op: str, params: dict[str, Any]
+    ) -> tuple[dict[str, Any], bytes]:
+        if op == "roots_list":
+            roots = [
+                {"alias": item.alias, "mode": item.mode.value}
+                for item in self.config.roots
+            ]
+            return {"roots": roots}, b""
+        if op == "dir_list":
+            alias = _require_str(params, "alias", max_len=128)
+            subpath = _optional_str(params, "subpath", max_len=4096)
+            _require_mode(self.config, alias, RootMode.RO)
+            resolved = resolve_target(self.config, alias, subpath)
+            entries: list[dict[str, str]] = []
+            try:
+                with os.scandir(api_path(resolved.target_dir)) as iterator:
+                    for child in sorted(iterator, key=lambda item: item.name):
+                        if child.name == ".qfs":
+                            continue
+                        try:
+                            st = child.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if _stat_is_reparse(st):
+                            kind = "special"
+                        elif stat.S_ISDIR(st.st_mode):
+                            kind = "dir"
+                        elif stat.S_ISREG(st.st_mode):
+                            kind = "file"
+                        else:
+                            kind = "special"
+                        entries.append({"name": child.name, "kind": kind})
+            except OSError as exc:
+                raise RemoteError(
+                    tr("无法读取远端目录。"), code="invalid_target"
+                ) from exc
+            return {"entries": entries}, b""
+        if op == "hash":
+            values = _validate_hash_params(params)
+            alias = values["alias"]
+            _require_mode(self.config, alias, RootMode.RO)
+            resolved = resolve_target(
+                self.config, alias, values["subpath"]
+            )
+            rules = ExcludeRules(values["rules"])
+            try:
+                with locked_roots([resolved.target_dir]):
+                    build = hash_root(
+                        resolved.target_dir,
+                        values["role"],
+                        rules,
+                        rehash=values["rehash"],
+                        jobs=values["jobs"],
+                    )
+            except LockError as exc:
+                raise RemoteError(
+                    tr("远端目标正被其他操作占用：{root}").format(root=alias),
+                    code="lock_busy",
+                    args={"root": alias},
+                ) from exc
+            return (
+                {
+                    "role": values["role"].value,
+                    "entries": len(build.snapshot.entries),
+                    "cache_hits": build.cache_hits,
+                    "hashed_files": build.hashed_files,
+                    "hashed_bytes": build.hashed_bytes,
+                    "warnings": list(build.warnings[:20]),
+                    "warning_total": len(build.warnings),
+                    "created_ns": build.snapshot.created_ns,
+                    "rules_sha256": build.snapshot.rules_sha256,
+                },
+                b"",
+            )
+        if op == "table_get":
+            alias = _require_str(params, "alias", max_len=128)
+            subpath = _optional_str(params, "subpath", max_len=4096)
+            role_text = _require_str(params, "role", max_len=8)
+            if role_text not in ("src", "dst"):
+                raise RemoteError(
+                    tr("远端请求格式无效。"), code="invalid_request"
+                )
+            role = Role(role_text)
+            _require_mode(self.config, alias, RootMode.RO)
+            resolved = resolve_target(self.config, alias, subpath)
+            if not table_exists(resolved.target_dir, role):
+                raise RemoteError(
+                    tr("远端缺少 {role} 角色哈希表。").format(
+                        role=role.value
+                    ),
+                    code="missing_table",
+                    args={"role": role.value},
+                )
+            try:
+                with locked_roots([resolved.target_dir]):
+                    snapshot = load_snapshot(resolved.target_dir, role)
+            except LockError as exc:
+                raise RemoteError(
+                    tr("远端目标正被其他操作占用：{root}").format(root=alias),
+                    code="lock_busy",
+                    args={"root": alias},
+                ) from exc
+            portable = from_hash_snapshot(snapshot)
+            wire = encode_snapshot(portable, compress=True)
+            return (
+                {
+                    "role": role.value,
+                    "entries": len(portable.entries),
+                    "created_ns": portable.created_ns,
+                    "profile": portable.profile,
+                    "content_digest": portable.content_digest.hex(),
+                },
+                wire,
+            )
+        raise RemoteError(
+            tr("远端不支持的操作：{operation}").format(operation=op),
+            code="unknown_operation",
+            args={"operation": op},
+        )

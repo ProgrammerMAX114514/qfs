@@ -1,13 +1,13 @@
 # qfs（QuickFileSync）
 
-基于 BLAKE3 内容摘要的本地文件快速同步工具。以 `src` 为准，只传输缺失或内容不同的文件；默认只新增和覆盖，不删除目标端多余文件。
+基于 BLAKE3 内容摘要的快速增量文件同步工具。以 `src` 为准，只传输缺失或内容不同的文件；默认只新增和覆盖，不删除目标端多余文件。支持本地路径同步，以及通过 qfs 代理进行的跨设备加密同步（当前阶段提供配对、远端本地哈希、只读计划与 `--dry-run` 预览）。
 
 项目采用 **Apache License 2.0**，全文见 [LICENSE](LICENSE)。
 
 ## 环境与安装
 
 - 使用项目自带的 `.venv`（Python 3.15）和 `uv`，不污染系统 Python。
-- 运行依赖：`blake3`、`pathspec`、`rich`、`textual`；测试依赖：`pytest`。
+- 运行依赖：`blake3`、`pathspec`、`rich`、`textual`、`cryptography`、`spake2`；测试依赖：`pytest`。元数据快照压缩使用 Python 3.15 标准库 `compression.zstd`，不新增第三方压缩依赖，也不对文件内容做传输压缩。
 
 ```powershell
 uv sync --all-groups
@@ -19,11 +19,20 @@ uv run qfs --help
 ## 命令
 
 ```text
-qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] sync SRC DST [选项]
-qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] hash ROOT --role src|dst [选项]
-qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] plan SRC DST [--delete] [--no-pager]
-qfs [--color auto|always|never] [--lang auto|en_US|zh_CN|zh_TW|zh_HK] wizard [--resume [NAME] | --new]
+qfs [全局选项] sync SRC DST_OR_URI [选项]
+qfs [全局选项] hash ROOT_OR_URI --role src|dst [选项]
+qfs [全局选项] plan SRC DST_OR_URI [--delete] [--no-pager]
+qfs [全局选项] wizard [--resume [NAME] | --new]
+qfs [全局选项] agent [--listen HOST:PORT] [--root ALIAS=PATH:MODE]...
+qfs [全局选项] agent config show | config set-listen HOST:PORT
+qfs [全局选项] agent root add ALIAS PATH --mode ro|rw|full
+qfs [全局选项] agent root list | root set-mode ALIAS MODE | root remove ALIAS
+qfs [全局选项] agent peer list | peer revoke ID
+qfs [全局选项] pair qfs://HOST[:PORT] [--name NAME]
+qfs [全局选项] peer list | peer remove SELECTOR
 ```
+
+远端目标统一写成 `qfs://HOST[:PORT]/ALIAS[/SUBPATH]`（省略端口时为 `7443`）。当前远端 URI 仅支持 `hash ROOT`、`plan`/`sync` 的**目标端**，且远端 `sync` 只支持 `--dry-run` 预览；本地路径的既有行为完全不变。
 
 直接运行 `qfs`（不带任何参数）时：TTY 环境下先打印完整命令帮助，再询问是否进入向导模式（回答 `y`/`yes` 进入，否则正常退出 0）；非 TTY 环境只打印帮助并以 0 退出。
 
@@ -75,22 +84,25 @@ qfs sync SRC DST [--exclude 模式]... [--rehash] [--dry-run]
 | `--no-resume` | 丢弃匹配的旧续传进度，从头传输 |
 | `--jobs N` | 限制哈希/传输阶段各自的并行上限 |
 | `--retries N` | 单文件失败后的自动重试次数，默认 3 |
+| `--use-existing-tables` | 远端目标模式下直接复用两端已有哈希表：不扫描、不重算、不写表；与 `--rehash` 互斥。当前仅支持远端目标 |
+
+远端目标（`qfs://...`）下当前仅支持 `--dry-run`：默认在 `SRC` 本地与远端 `dst` 本地各自刷新哈希表并交换可移植快照，再在 `SRC` 本地对比并输出计划；加 `--use-existing-tables` 时直接读取两端已有表。`--dry-run` 不会创建目录、写入/覆盖/删除目标文件；若挑选 `--delete`/`--force`/`--no-quarantine` 还会按风险等级预检根权限并输出预期删除确认信息。
 
 ### `qfs hash`
 
 ```text
-qfs hash ROOT --role src|dst [--exclude 模式]... [--rehash] [--jobs N]
+qfs hash ROOT_OR_URI --role src|dst [--exclude 模式]... [--rehash] [--jobs N]
 ```
 
-只扫描一个根目录并原子写入对应角色的 SQLite 表；库内 `meta.role` 与文件名角色一致，角色不符会拒绝使用。
+只扫描一个根目录并原子写入对应角色的 SQLite 表；库内 `meta.role` 与文件名角色一致，角色不符会拒绝使用。`ROOT_OR_URI` 为 `qfs://HOST[:PORT]/ALIAS[/SUBPATH]` 时，由已配对的远端 agent 在本机计算并写入远端根（或其子目录）的 `.qfs` 表，本机只接收摘要结果；远端哈希不通过网络读取文件内容。
 
 ### `qfs plan`
 
 ```text
-qfs plan SRC DST [--delete] [--no-pager]
+qfs plan SRC DST_OR_URI [--delete] [--no-pager]
 ```
 
-只读已有哈希表，不扫描、不算哈希、不写文件。两端表的排除规则必须完全一致；规划含路径类型冲突时退出码为 2。
+只读已有哈希表，不扫描、不算哈希、不写文件。两端表的排除规则必须完全一致；规划含路径类型冲突时退出码为 2。`DST` 可以是 `qfs://...`：qfs 从远端只读读取 `dst` 角色表并传输可移植快照到本机，再按目标端路径规则在 `SRC` 本地比较（远端子路径必须是允许根内的真实目录）。
 
 当标准输出与标准输入都是 TTY、且计划超过一屏时，自动进入类似 `less` 的全屏翻页器；退出后恢复原终端画面。计划不超一屏、非 TTY、标准输入重定向或指定 `--no-pager` 时直接输出，行为与以前一致。翻页器保留语义配色，按终端宽度自动换行，终端缩放时会重新换行并保持当前逻辑行。
 
@@ -132,6 +144,80 @@ qfs plan SRC DST [--delete] [--no-pager]
 8. **会话管理**：列表显示名称、状态、阶段、模式、`源 → 目标`、修改时间；`Ctrl+F` 或搜索框按名称/路径搜索；可按状态（全部/未完成/失败/已完成）筛选；可按修改时间/创建时间/名称/状态排序并切换升/降序；提供打开/复用、重命名（按钮或 `F2`，弹窗预填名称并沿用空名/非法字符/重名校验，保存后刷新列表）、新建、删除（二次确认）、返回。所有按键操作都配有可点击按钮或控件。
 9. **终端尺寸**：向导要求终端至少 **100 列 × 30 行**。启动时不足会打印“需要 100×30、当前尺寸”并以退出码 2 结束；运行时缩小到不足不会退出，而是保存会话并显示尺寸警告页，放大后自动恢复原页面。
 10. **命令行选项**：`--resume`（省略名称恢复最近未完成会话，或 `--resume 名称` 直接打开）与 `--new`（跳过恢复提示直接新建）互斥。
+
+## 跨设备加密同步（阶段 1：配对、远端哈希与只读预览）
+
+当前阶段目标是让两台设备**各自在本地计算/维护哈希表，只交换可移植哈希快照与元数据**：`src` 本机计算源表，`dst` 主机上的 `qfs agent` 本机计算目标表；本机取回远端快照后比较并输出计划。阶段 1 不写目标数据文件（远端仅允许 `.qfs` 元数据、临时表与锁）；完整网络推送写入、删除、断点续传与向导集成在后续阶段实现。
+
+### 安全模型与边界
+
+- **设备身份**：agent 与客户端各自生成 Ed25519 私钥与自签 X.509 证书，分别保存在私有状态目录（`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`，默认 Windows `%LOCALAPPDATA%\qfs\agent`、`%LOCALAPPDATA%\qfs\client`；POSIX `~/.local/state/qfs/...`）。目录/文件限制为当前用户私有权限（POSIX `0700`/`0600`，Windows 使用 ACL 限制）；私钥与配对码不写入会话或审计日志。
+- **一次性配对**：`qfs agent` 前台按 `P` 生成一次性配对码（10 位，5 分钟有效、仅可使用一次、错误尝试次数受限）。`qfs pair qfs://HOST[:PORT]` 隐藏输入配对码；客户端核对配对响应里的证书指纹与当前 TLS 通道实际证书一致，双方通过 SPAKE2（Ed25519 群）以配对码认证，并把双方证书指纹、角色、邀请 ID、随机数与 PAKE 消息纳入确认 MAC 的绑定范围；客户端确认服务端 MAC、服务端确认客户端 MAC 后，分别固定对方证书并由 agent 将客户端加入信任列表。错误码、过期、已用（重放）、未配对或证书不匹配均明确拒绝。
+- **正常会话**：单端口 TCP + **TLS 1.3**（`qfs-session/1` ALPN）；客户端只信任已固定的远端证书，服务端要求受信任的客户端证书（mTLS），未配对客户端无法调用任何业务操作。应用层使用带版本的二进制帧与可按流重组的消息编码（单帧载荷上限 1 MiB，消息上限 300 MiB，支持流内分片与流间交错），不发送周期心跳或广播；后续阶段的数据传输将复用同一帧层。
+- **压缩策略**：仅可移植哈希快照使用 Python 3.15 标准库 `compression.zstd` 快速压缩（带解压上限与条目/路径/总大小限制）；不传输 SQLite 文件，不对文件内容做压缩，避免额外 CPU、传输延迟与 SSD 写入放大。
+- **根权限**：`qfs agent root add ... --mode ro|rw|full`。当前所有只读/哈希/列举操作需要 `ro`（`ro` 允许在根内 `.qfs` 写表、临时表与锁，符合既有源端不变式）；带 `--delete`/`--force`/`--no-quarantine` 的远端 `--dry-run` 预览会预检 `full` 权限；实际写入/覆盖/删除权限将在阶段 2 强制。
+- **审计**：agent 状态目录 `audit.jsonl` 记录时间、设备指纹、根别名/子路径、操作、结果、错误码与传输字节数；不记录私钥、配对码、文件内容或绝对路径。大于 10 MiB 时轮转为 `audit.jsonl.1`。
+- **路径安全**：根目录与子路径必须是真实目录且不能经链接/重解析点；子路径拒绝 `..`、绝对路径、`.qfs`（不区分大小写）、控制字符、Windows 保留名/非法字符与编码歧义。协议错误只包含稳定错误码、根别名与子路径等非敏感参数。
+
+### Agent 配置与启动
+
+```powershell
+# 可选：覆盖状态目录（默认见上）
+$env:QFS_AGENT_STATE_DIR = "D:\qfs\agent-state"
+
+# 持久配置
+qfs agent config show
+qfs agent config set-listen 0.0.0.0:7443
+qfs agent root add backup D:\backup --mode ro
+qfs agent root list
+qfs agent root set-mode backup ro
+qfs agent root remove backup
+
+# 前台启动（读取持久配置）；也可临时覆盖本次运行
+qfs agent --listen 0.0.0.0:7443 --root backup=D:\backup:ro
+```
+
+- 默认监听 `127.0.0.1:7443`；跨设备使用时须显式监听局域网地址（如 `0.0.0.0:7443` 或指定网卡 IP），并在系统防火墙放行对应 TCP 端口。无 UDP 广播/自动发现，仅显式 `host:port`。
+- 根别名仅允许字母、数字、点、下划线与连字符（以字母或数字开头，≤64 字符）；别名不可重复，根目录不可重叠/嵌套。`--root` 将整组根替换为本次临时配置。
+- 前台终端按 `P` 生成并显示一次性配对码；`Ctrl-C` 退出（释放监听与锁）。非 TTY 标准输入无法生成配对码。
+- 信任管理：`qfs agent peer list`、`qfs agent peer revoke <设备指纹或唯一前缀>`。
+
+### 配对与客户端管理
+
+```powershell
+# agent 侧按 P 后，在客户端：
+qfs pair qfs://192.168.1.20:7443 --name office-pc
+qfs peer list
+qfs peer remove office-pc
+```
+
+客户端状态目录可用 `QFS_CLIENT_STATE_DIR` 覆盖。设备标识为证书 DER 的 SHA-256 指纹（64 位十六进制）；命令行移除/撤销支持唯一前缀或显示名称。重装身份或更换证书后需重新配对。
+
+### 远端哈希、只读计划与干跑预览
+
+```powershell
+# 1) 远端 agent 本机建 dst 表（不通过网络读取文件内容）
+qfs hash qfs://192.168.1.20:7443/backup --role dst
+# 2) 本机建 src 表
+qfs hash D:\source --role src
+# 3) 只读比较（不扫描、不写表）
+qfs plan D:\source qfs://192.168.1.20:7443/backup --delete --no-pager
+# 4) 两端各自本地刷新并输出干跑计划
+qfs sync D:\source qfs://192.168.1.20:7443/backup --dry-run
+# 5) 直接复用两端已有表（不扫描/不重算/不写表；与 --rehash 互斥）
+qfs sync D:\source qfs://192.168.1.20:7443/backup --dry-run --use-existing-tables
+```
+
+- `qfs://HOST[:PORT]/ALIAS[/SUBPATH]` 中 `ALIAS` 为 agent 配置的根别名；`SUBPATH` 对应允许根内的真实目录，哈希表位于该目标目录自己的 `.qfs` 下（例如 `.../backup/photos` 使用 `D:\backup\photos\.qfs`）。
+- `qfs sync --dry-run` 默认先本地刷新 `src` 表、再请求远端 agent 本机刷新 `dst` 表并取回可移植快照，在 `src` 本机按目标端路径规则比较；不会创建目录或修改目标数据文件。若使用 `--delete`（根权限为 `full`）会同时展示预期的删除确认信息。
+- `--use-existing-tables` 不扫描、不重算、不写表；远端缺表或排除规则不一致会报错；两端表若过期可能漏判变化，默认推荐刷新。
+- 目前远端 `sync` 不带 `--dry-run` 会以退出码 2 拒绝执行；实际写入、删除、冲突隔离与断点续传将在阶段 2 提供。
+
+### 当前限制与后续阶段
+
+- 首期按 Windows↔Windows 验收；路径规则已抽象为 `windows`/`posix`/`macos`（`path_key` 不跨设备直接搬 SQLite 表，而是通过可移植快照按目标端规则重算键；源端路径在目标规则下碰撞会报错）。
+- 无流式文件内容传输、无远端删除/覆盖、无向导远端入口（阶段 2/3）。
+- 远端目录列举 RPC 仅供后续向导使用，当前 CLI 未暴露；协议无自动发现、无周期心跳，进程退出释放根锁。
 
 ## 传输仪表盘
 
@@ -217,7 +303,7 @@ uv run pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
 - **只有全部测试通过**（无失败/错误）时，pytest 退出前才会自动递归清理整个测试目录，并在末尾输出清理结果；存在失败、错误、取消或未收集测试时会保留目录与测试文件，并输出保留路径以便排查。
 - 安全校验：测试目录不能是磁盘根目录、当前工作目录或其上级、用户主目录或其上级，也不能是符号链接/联接/重解析点或普通文件；已存在的非空目录仅允许只包含 `test_*` 条目（pytest 旧临时目录），否则终止测试以避免误删。
 
-仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名压缩、仪表盘布局、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及测试目录选择、安全校验、自动清理与 `tmp_path` 落点等测试。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程与断点续传。
+仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、可移植快照编解码与目标端路径规则、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名压缩、仪表盘布局、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/递归翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及设备身份与信任存储、帧/消息分片重组与上限、URI 解析、TLS 1.3 + SPAKE2 一次性配对（含错码、重放、过期、证书不匹配、未受信任客户端）、agent 配置/根目录/审计、远端哈希/计划/`--dry-run`/`--use-existing-tables`/权限与规则错误/锁占用、新命令四语言帮助，和测试目录选择、安全校验、自动清理与 `tmp_path` 落点等测试（当前 85 项）。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步、真实双机网络传输与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程、断点续传，以及两台设备的本机回环/局域网配对、远端哈希与只读预览。
 
 手工验收需要稳定的长计划输出或复杂目录结构时，可用 `tools/make_demo_tree.py` 生成演示数据（`src`/`dst` 各端含相同文件、新增、覆盖、多余项与文件/目录类型冲突；默认根目录 `R:/qfs-pager-demo`，要求目标不存在或为空）：
 
@@ -229,7 +315,7 @@ uv run python tools/make_demo_tree.py --root R:\qfs-pager-demo
 
 ## 已知边界
 
-- 仅本地路径（包括移动盘和已挂载网络盘），不提供 SSH/SFTP 等远程传输。
+- 完整跨设备同步仍在分阶段实现中：阶段 1 仅提供配对、远端本机哈希、快照交换、只读计划与 `--dry-run` 预览；远端写入/覆盖/删除/断点续传与向导远端入口尚未提供。本地路径同步保持原有能力。
 - 不保存/同步 ACL、权限位、隐藏属性、稀疏布局；只同步文件内容，并在写入时设置源修改时间。
 - 链接、联接与重解析点不自动同步或删除，需要人工处理。
 - 单文件不拆块并行；文件级并发，BLAKE3 仅对满足条件的单个大文件使用库内多线程/内存映射。
