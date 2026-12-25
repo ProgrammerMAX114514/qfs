@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from qfs.net.server import AgentServer
 from qfs.net.uri import parse_remote_target
 from qfs.planner import build_plan, plan_fingerprint
 from qfs.portable import from_hash_snapshot
+from qfs.remote_sync import prepare_remote_sync
 from qfs.sink import LocalFileSink
 from qfs.sync import SyncOptions
 
@@ -518,3 +520,72 @@ def test_remote_sync_stale_plan_mismatch_and_root_lock_busy(
             finally:
                 execution.abort()
                 execution.close()
+
+
+def test_remote_hash_streams_progress_and_runs_both_sides_in_parallel(
+    tmp_path, monkeypatch
+) -> None:
+    with RemoteEnv(tmp_path, monkeypatch, "full") as env:
+        env.pair()
+        (env.src / "a.bin").write_bytes(b"a" * 4096)
+        (env.src / "b.txt").write_bytes(b"hello")
+        (env.dst / "existing.bin").write_bytes(b"d" * 2048)
+
+        remote_updates: list[dict[str, object]] = []
+        remote_started = threading.Event()
+        overlapped = {"value": False}
+
+        class _Sink:
+            def __init__(self, role: Role) -> None:
+                self.role = role
+                self.events: list[tuple[object, ...]] = []
+
+            def start(self, total_files: int, total_bytes: int) -> None:
+                self.events.append(("start", total_files, total_bytes))
+                if self.role is Role.SRC:
+                    # The remote hash must already be running; a sequential
+                    # implementation would block here until the timeout.
+                    overlapped["value"] = remote_started.wait(3.0)
+
+            def add_file(self, byte_count: int) -> None:
+                self.events.append(("file", byte_count))
+
+            def stop(self) -> None:
+                self.events.append(("stop",))
+
+            def apply_remote_progress(self, header: dict[str, object]) -> None:
+                remote_updates.append(dict(header))
+                if header.get("phase") in ("scanning", "hashing"):
+                    remote_started.set()
+
+        src_sink = _Sink(Role.SRC)
+        dst_sink = _Sink(Role.DST)
+
+        prepared = prepare_remote_sync(
+            str(env.src),
+            env.uri,
+            ExcludeRules(()),
+            SyncOptions(),
+            hash_progress_factory=lambda _label, role: (
+                src_sink if role is Role.SRC else dst_sink
+            ),
+        )
+
+        assert overlapped["value"], "source and remote hashing did not overlap"
+        phases = [item.get("phase") for item in remote_updates]
+        assert "scanning" in phases and "hashing" in phases and "done" in phases
+
+        hashing = [item for item in remote_updates if item.get("phase") == "hashing"]
+        assert hashing[0]["files_total"] == 1
+        assert hashing[0]["bytes_total"] == 2048
+        done = [item for item in remote_updates if item.get("phase") == "done"][-1]
+        assert done["files_done"] == 1 and done["bytes_done"] == 2048
+        assert done["files_total"] == 1 and done["bytes_total"] == 2048
+        sequence = [int(item["bytes_done"]) for item in hashing + [done]]
+        assert sequence == sorted(sequence)
+
+        assert src_sink.events[0][0] == "start"
+        assert src_sink.events[-1][0] == "stop"
+        assert dst_sink.events == []
+        assert len(prepared.src_snapshot.entries) == 2
+        assert prepared.plan.transfers

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import time
 from pathlib import Path
 
@@ -701,3 +702,56 @@ def test_wizard_remote_temp_exit_during_transfer_keeps_checkpoints(
             asyncio.run(scenario())
         finally:
             set_language(Language.ZH_CN)
+
+
+def test_wizard_tracker_renders_dual_hash_progress() -> None:
+    from rich.console import Console as RichConsole
+
+    from qfs.wizard import _HashTracker, _TuiHashProgress
+
+    set_language(Language.ZH_CN)
+
+    def _plain(renderable, width: int = 100) -> str:
+        buffer = io.StringIO()
+        RichConsole(
+            file=buffer,
+            width=width,
+            color_system=None,
+            force_terminal=False,
+            record=False,
+        ).print(renderable)
+        return buffer.getvalue()
+
+    tracker = _HashTracker()
+    src = _TuiHashProgress(tracker, "哈希表·src", Role.SRC)
+    dst = _TuiHashProgress(tracker, "哈希表·dst", Role.DST)
+    src.start(10, 1000)
+    src.add_file(100)
+    dst.apply_remote_progress(
+        {
+            "type": "hash_progress",
+            "phase": "hashing",
+            "files_done": 2,
+            "files_total": 4,
+            "bytes_done": 500,
+            "bytes_total": 1000,
+        }
+    )
+    text = _plain(tracker.render(100))
+    assert "哈希表·src" in text and "10%" in text
+    assert "哈希表·dst" in text and "50%" in text
+
+    dst.apply_remote_progress(
+        {
+            "type": "hash_progress",
+            "phase": "done",
+            "files_done": 4,
+            "files_total": 4,
+            "bytes_done": 1000,
+            "bytes_total": 1000,
+        }
+    )
+    src.stop()
+    text = _plain(tracker.render(100))
+    assert text.count("100%") == 2
+    set_language(Language.ZH_CN)

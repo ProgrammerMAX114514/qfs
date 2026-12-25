@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +165,7 @@ class RemoteSession:
         *,
         timeout: float | None = None,
         body: bytes = b"",
+        progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[dict[str, Any], bytes]:
         stream_id = self._next_stream
         self._next_stream += 2
@@ -175,6 +177,23 @@ class RemoteSession:
             while True:
                 message: Message = self.transport.recv_message()
                 if message.stream_id != stream_id:
+                    continue
+                if message.ftype is FrameType.CONTROL:
+                    if progress is not None:
+                        try:
+                            control_header, _control_body = unpack_envelope(
+                                message.payload
+                            )
+                        except ProtocolError:
+                            continue
+                        if (
+                            control_header.get("type")
+                            == "hash_progress"
+                        ):
+                            try:
+                                progress(control_header)
+                            except Exception:
+                                pass
                     continue
                 if message.ftype is FrameType.ERROR:
                     try:
@@ -255,6 +274,7 @@ def remote_hash(
     *,
     rehash: bool = False,
     jobs: int | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     header, _body = session.call(
         "hash",
@@ -266,6 +286,7 @@ def remote_hash(
             "rehash": bool(rehash),
             "jobs": jobs,
         },
+        progress=progress,
     )
     return header
 

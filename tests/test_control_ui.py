@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import io
+import os
 import threading
 import time
 
@@ -33,6 +34,10 @@ from qfs.control import (
 from qfs.errors import CancelledError
 from qfs.output import ColorMode, Console, Palette, colorize_message
 from qfs.ui import (
+    HashProgressBoard,
+    TransferUI,
+    _choose_columns,
+    fit_filename,
     render_dashboard,
     render_hash_progress,
     shorten_filename,
@@ -112,7 +117,7 @@ def test_snapshot_keeps_all_rows_and_total_in_one_frame() -> None:
         eta=5.0,
         rows=rows,
     )
-    text = _plain(render_dashboard(snapshot, width=110, height=12))
+    text = _plain(render_dashboard(snapshot, width=110, height=12), width=110)
     assert "总进度" in text
     for index in range(1, 5):
         assert f"[{index}]" in text
@@ -140,7 +145,7 @@ def test_short_terminal_hides_rows_with_explicit_overflow_not_stale() -> None:
         ProgressRow(index, f"f{index}.txt", 10, 5, 0.0) for index in range(1, 6)
     )
     snapshot = TransferSnapshot(status, 50, 25, 0.0, None, rows)
-    text = _plain(render_dashboard(snapshot, width=80, height=4))
+    text = _plain(render_dashboard(snapshot, width=80, height=4), width=80)
     assert "总进度" in text
     assert "另 5 个活动线程" in text
     assert "f1.txt" not in text
@@ -199,6 +204,243 @@ def test_hash_progress_is_independent_line() -> None:
     assert "30%" in text
     assert "3/10" in text
     assert "MiB/s" in text
+
+
+def test_hash_progress_board_shows_dual_tracks() -> None:
+    board = HashProgressBoard(["src", "dst"])
+    board.configure("src", "哈希表·src")
+    board.configure("dst", "哈希表·dst")
+    text = _plain(board.render(100), width=100)
+    assert "哈希表·src" in text and "哈希表·dst" in text
+    assert "等待开始…" in text
+
+    board.scanning("src")
+    assert "扫描目录…" in _plain(board.render(100), width=100)
+
+    board.start("src", 4, 4 * 1024 * 1024)
+    board.add_file("src", 1024 * 1024)
+    board.sync_progress(
+        "dst",
+        done_files=2,
+        total_files=4,
+        done_bytes=2 * 1024 * 1024,
+        total_bytes=4 * 1024 * 1024,
+        status="hashing",
+    )
+    text = _plain(board.render(100), width=100)
+    assert "哈希表·src" in text and "哈希表·dst" in text
+    assert "25%" in text and "50%" in text
+
+    board.complete("src")
+    board.complete("dst")
+    text = _plain(board.render(100), width=100)
+    assert text.count("100%") == 2
+
+    empty = HashProgressBoard(["src", "dst"])
+    empty.complete("src")
+    assert "已完成" in _plain(empty.render(100), width=100)
+
+
+def test_fit_filename_keeps_extension_and_both_ends() -> None:
+    name = "2026-12-25_旅行照片备份_最终版.jpeg"
+    fitted = fit_filename(name, 20)
+    assert cell_len(fitted) <= 20
+    assert fitted.endswith(".jpeg")
+    assert "…" in fitted
+
+    long_extension = "name.withaveryveryverylongextension"
+    fitted = fit_filename(long_extension, 14)
+    assert cell_len(fitted) <= 14
+    assert "…" in fitted
+    assert not fitted.endswith("longextension")
+
+    assert fit_filename("a.txt", 20) == "a.txt"
+    assert cell_len(fit_filename("报告😀.pdf", 10)) <= 10
+
+
+def _status_snapshot(
+    names: list[str], *, pause_state: PauseState = PauseState.RUNNING
+) -> TransferSnapshot:
+    status = ModeStatus(
+        mode=SpeedMode.AUTO,
+        pause_state=pause_state,
+        cancelled=False,
+        calibrating=False,
+        pending=False,
+        target_workers=2,
+        maximum_workers=8,
+        rate_limit=None,
+        peak_rate=10_000_000.0,
+        peak_workers=4,
+        disk_active_percent=20.0,
+    )
+    rows = tuple(
+        ProgressRow(index + 1, name, 100, 10, 1.0)
+        for index, name in enumerate(names)
+    )
+    return TransferSnapshot(status, 1000, 100, 5_000_000.0, 0.1, rows)
+
+
+def test_dashboard_columns_do_not_depend_on_file_names() -> None:
+    short = _status_snapshot(["a.bin"])
+    long = _status_snapshot(
+        ["a-very-long-file-name-with-many-parts-here.bin"]
+    )
+    columns_short = _choose_columns(short, list(short.rows), 120)
+    columns_long = _choose_columns(long, list(long.rows), 120)
+    assert columns_short == columns_long
+
+    text_short = _plain(render_dashboard(short, width=120, height=20), width=120)
+    text_long = _plain(render_dashboard(long, width=120, height=20), width=120)
+    short_lines = text_short.splitlines()
+    long_lines = text_long.splitlines()
+    assert len(short_lines) == len(long_lines)
+    assert [len(line) for line in short_lines] == [
+        len(line) for line in long_lines
+    ]
+
+
+def test_pause_stops_rate_and_eta_until_resume() -> None:
+    items = [
+        transfer_item(f"f{i}.bin", b"x" * 10000, mtime_ns=1) for i in range(4)
+    ]
+    clock = [0.0]
+    control = TransferControl(
+        items,
+        {},
+        maximum=4,
+        initial=1,
+        clock=lambda: clock[0],
+        load_provider=lambda: (None, None, None),
+    )
+    slot = control.begin_file(items[0])
+    control.set_progress(slot, 1000, 1000)
+    clock[0] = 1.0
+    control.tick(load=(0.0, 1.0, 0.0))
+    clock[0] = 2.0
+    control.tick(load=(0.0, 1.0, 0.0))
+    assert control.snapshot().rate > 0
+
+    control.toggle_pause()
+    control.toggle_pause()
+    assert control.pause_state is PauseState.PAUSED
+    clock[0] = 3.0
+    control.tick(load=(0.0, 1.0, 0.0))
+    snapshot = control.snapshot()
+    assert snapshot.rate == 0.0
+    assert snapshot.eta is None
+    text = _plain(render_dashboard(snapshot, width=120, height=20), width=120)
+    assert "--" in text
+    assert "--:--:--" in text
+
+    control.toggle_pause()
+    assert control.pause_state is PauseState.RUNNING
+    assert control.snapshot().rate == 0.0
+    control.set_progress(slot, 2000, 1000)
+    clock[0] = 4.0
+    control.tick(load=(0.0, 1.0, 0.0))
+    clock[0] = 5.0
+    control.tick(load=(0.0, 1.0, 0.0))
+    assert control.snapshot().rate > 0
+
+
+def test_manual_concurrency_adjustment_overrides_auto_scheduler() -> None:
+    items = [
+        transfer_item(f"f{i}.bin", b"x" * 10000, mtime_ns=1) for i in range(6)
+    ]
+    clock = [0.0]
+    control = TransferControl(
+        items,
+        {},
+        maximum=8,
+        initial=2,
+        clock=lambda: clock[0],
+        load_provider=lambda: (None, None, None),
+        window_seconds=0.5,
+    )
+    assert control.status().target_workers == 2
+    assert control.adjust_workers(1) == 3
+    assert control.adjust_workers(10) == 8
+    assert control.adjust_workers(-100) == 1
+    status = control.status()
+    assert status.manual_workers == 1
+    assert status.target_workers == 1
+
+    slot = control.begin_file(items[0])
+    control.set_progress(slot, 100, 100)
+    clock[0] = 1.0
+    control.tick(load=(99.0, 0.5, 99.0))
+    clock[0] = 2.0
+    control.tick(load=(99.0, 0.5, 99.0))
+    assert control.status().target_workers == 1
+
+    control.cycle_mode()
+    assert control.status().manual_workers is None
+
+
+def test_dashboard_arrow_keys_adjust_concurrency() -> None:
+    items = [
+        transfer_item(f"f{i}.bin", b"x" * 10000, mtime_ns=1) for i in range(4)
+    ]
+    control = TransferControl(
+        items,
+        {},
+        maximum=4,
+        initial=1,
+        load_provider=lambda: (None, None, None),
+    )
+    console = Console(
+        out=io.StringIO(),
+        err=io.StringIO(),
+        inp=io.StringIO(),
+        color_mode=ColorMode.NEVER,
+    )
+    ui = TransferUI(control, console)
+    ui._handle_key("\x1b[A")
+    assert control.status().target_workers == 2
+    ui._handle_key("\x1b[B")
+    assert control.status().target_workers == 1
+
+    snapshot = control.snapshot()
+    text = _plain(
+        render_dashboard(snapshot, width=120, height=40, show_help=True)
+    )
+    assert "↑ / ↓" in text
+    footer = _plain(render_dashboard(snapshot, width=120, height=40), width=120)
+    assert "（手动）" in footer
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows scan codes only")
+def test_dashboard_arrow_keys_use_windows_scan_codes(monkeypatch) -> None:
+    import msvcrt
+
+    items = [
+        transfer_item(f"f{i}.bin", b"x" * 10000, mtime_ns=1) for i in range(4)
+    ]
+    control = TransferControl(
+        items,
+        {},
+        maximum=4,
+        initial=1,
+        load_provider=lambda: (None, None, None),
+    )
+    console = Console(
+        out=io.StringIO(),
+        err=io.StringIO(),
+        inp=io.StringIO(),
+        color_mode=ColorMode.NEVER,
+    )
+    ui = TransferUI(control, console)
+    ui._keys_enabled = True
+    pending = ["\xe0", "H"]
+    monkeypatch.setattr(msvcrt, "kbhit", lambda: bool(pending))
+    monkeypatch.setattr(
+        msvcrt,
+        "getwch",
+        lambda: pending.pop(0) if pending else "",
+    )
+    ui._poll_keys()
+    assert control.status().target_workers == 2
 
 
 def test_control_calibration_modes_and_rate_caps() -> None:

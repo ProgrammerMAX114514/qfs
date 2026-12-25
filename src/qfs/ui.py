@@ -16,13 +16,16 @@
 
 from __future__ import annotations
 
+import math
 import os
 import select
 import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from rich.cells import cell_len
 from rich.console import Console as RichConsole
@@ -177,6 +180,32 @@ def shorten_filename(name: str, width: int) -> str:
     return _take_prefix(clean, prefix_width) + ellipsis + _take_suffix(clean, tail_width)
 
 
+def fit_filename(name: str, width: int) -> str:
+    """Fit a file name into a fixed cell width.
+
+    The extension is kept when it fits; the remaining budget is split between
+    the head and the tail of the stem so both ends stay recognizable. Names
+    whose extension is too long are shortened as a whole.
+    """
+    cleaned = _sanitize_name(name)
+    if width <= 0:
+        return ""
+    if cell_len(cleaned) <= width:
+        return cleaned
+    stem, suffix = _split_suffix(cleaned)
+    if suffix and cell_len(suffix) + 3 <= width:
+        budget = width - cell_len(suffix) - 1
+        head = (budget + 1) // 2
+        tail = budget - head
+        return _take_prefix(stem, head) + "…" + _take_suffix(stem, tail) + suffix
+    budget = width - 1
+    if budget < 2:
+        return _take_prefix(cleaned, width)
+    head = (budget + 1) // 2
+    tail = budget - head
+    return _take_prefix(cleaned, head) + "…" + _take_suffix(cleaned, tail)
+
+
 def _max_suffix_width(rows: list[ProgressRow] | tuple[ProgressRow, ...]) -> int:
     result = 0
     for row in rows:
@@ -239,9 +268,14 @@ def _build_footer(
     status_text.append(tr("  状态："), style="#94A3B8")
     status_text.append(state_text, style=f"bold {state_style}")
     status_text.append(
-        tr("  并发：{current}/{maximum}  {limit}").format(
+        tr("  并发：{current}/{maximum}{manual}  {limit}").format(
             current=status.target_workers,
             maximum=status.maximum_workers,
+            manual=(
+                tr("（手动）")
+                if status.manual_workers is not None
+                else ""
+            ),
             limit=limit_text,
         ),
         style="#94A3B8",
@@ -256,6 +290,7 @@ def _build_footer(
         hints = [
             ("空格", "暂停/继续"),
             ("S", "速度"),
+            ("↑/↓", "并发"),
             ("H", "帮助"),
             ("Q", "取消"),
             ("Esc", "撤销/关闭"),
@@ -299,6 +334,12 @@ def _help_lines(snapshot: TransferSnapshot, width: int) -> list[Text]:
     add(
         "  S      ",
         tr("速度档位：自动 → 全速 → 中速 → 低速 → 自动"),
+    )
+    add(
+        "  ↑ / ↓  ",
+        tr("手动增减并发（1 到 {maximum}）；按 S 切回自动调度").format(
+            maximum=status.maximum_workers
+        ),
     )
     add("  H / ?  ", tr("打开或关闭本帮助"))
     add(
@@ -372,45 +413,24 @@ def _choose_columns(
     rows: list[ProgressRow],
     width: int,
 ) -> _Columns:
-    total_bytes = snapshot.total_bytes
-    total_done = snapshot.done_bytes
-    total_pct = _pct_text(total_done, total_bytes)
-    total_size = f"{format_bytes(total_done)}/{format_bytes(total_bytes)}"
-    total_rate = format_rate(snapshot.rate)
-    total_eta = _eta_text(snapshot.eta)
+    """Compute a fixed column layout that only depends on the terminal width.
 
-    labels = [tr("总进度")] + [f"[{row.slot_id}]" for row in rows]
-    label_w = max(6, max(cell_len(label) for label in labels))
-
-    pct_texts = [total_pct] + [_pct_text(row.done, row.total) for row in rows]
-    pct_w = max(4, max(cell_len(item) for item in pct_texts))
-
-    size_texts = [total_size] + [
-        f"{format_bytes(row.done)}/{format_bytes(row.total)}" for row in rows
-    ]
-    size_w = max(cell_len(item) for item in size_texts)
-
-    rate_texts = [total_rate] + [format_rate(row.rate) for row in rows]
-    rate_w = max(cell_len(item) for item in rate_texts)
-
-    eta_texts = [total_eta] + [
-        _eta_text(
-            (row.total - row.done) / row.rate if row.rate > 0 else None
-        )
-        for row in rows
-    ]
-    eta_w = max(cell_len(item) for item in eta_texts)
-
-    sanitized = [_sanitize_name(row.name) for row in rows]
-    max_name_needed = max([8] + [cell_len(name) for name in sanitized])
-    suffix_w = _max_suffix_width(rows)
-    preferred_min_name = max(8, min(16, suffix_w + 4)) if rows else 8
-    min_bar = 8
+    Column widths never follow the content, so changing file names cannot make
+    the dashboard re-flow or jump.
+    """
+    label_w = 8
+    pct_w = 5
+    size_w = 21
+    rate_w = 12
+    eta_w = max(
+        cell_len(tr("剩 {time}").format(time="00:00:00")),
+        cell_len(tr("剩 {time}").format(time="--:--:--")),
+    )
 
     enabled_size = enabled_rate = enabled_eta = True
-    fixed_extra = 0
+    min_name = 8
+    min_bar = 8
     available = 0
-    min_name = preferred_min_name
     while True:
         fixed_extra = label_w + 2 + pct_w + 1
         if enabled_size:
@@ -437,26 +457,19 @@ def _choose_columns(
             break
         break
 
-    target_bar = max(12, min(24, width // 5))
     if available < min_name + 4:
         min_name = max(1, min(min_name, available - 4))
-    name_w = max(min_name, min(max_name_needed, available - target_bar))
-    if name_w > max_name_needed:
-        name_w = max(min_name, max_name_needed)
-    remaining = available - name_w
-    bar_w = min(28, remaining)
-    if bar_w < min_bar:
-        deficit = min_bar - bar_w
-        name_w = max(min_name, name_w - deficit)
-        bar_w = min(28, available - name_w)
-    if bar_w < 4:
-        bar_w = max(4, min(remaining, 4))
+    target_bar = max(6, min(20, width // 6))
+    # The name column adds two padding cells, the bar column one more, and one
+    # spare cell keeps the right-most column from being clipped.
+    bar_w = min(target_bar, max(min_bar, available - min_name - 3))
+    name_w = max(1, available - bar_w - 4)
     return _Columns(
         enabled_size=enabled_size,
         enabled_rate=enabled_rate,
         enabled_eta=enabled_eta,
         label_w=label_w,
-        name_w=max(1, name_w),
+        name_w=name_w,
         bar_w=max(1, bar_w),
         pct_w=pct_w,
         size_w=size_w,
@@ -532,6 +545,7 @@ def render_dashboard(
 
     columns = _choose_columns(snapshot, shown_rows, width)
     status = snapshot.status
+    paused = status.pause_state is not PauseState.RUNNING
     if status.cancelled:
         total_style = "#F87171"
         file_style = "#F87171"
@@ -558,7 +572,7 @@ def render_dashboard(
     ):
         cells = [
             Text(label, style=label_style),
-            Text(shorten_filename(name, columns.name_w), style=name_style),
+            Text(fit_filename(name, columns.name_w), style=name_style),
             _bar(done, total, columns.bar_w, bar_style),
             Text(pct_text, justify="right", style="bold"),
         ]
@@ -606,7 +620,7 @@ def render_dashboard(
             total=snapshot.total_bytes,
             bar_style=total_style,
             size_text=total_size,
-            rate_text=format_rate(snapshot.rate),
+            rate_text="--" if paused else format_rate(snapshot.rate),
             eta_text=_eta_text(snapshot.eta),
             pct_text=_pct_text(snapshot.done_bytes, snapshot.total_bytes),
         )
@@ -628,7 +642,7 @@ def render_dashboard(
                 total=row.total,
                 bar_style=file_style,
                 size_text=f"{format_bytes(row.done)}/{format_bytes(row.total)}",
-                rate_text=format_rate(row.rate),
+                rate_text="--" if paused else format_rate(row.rate),
                 eta_text=_eta_text(eta),
                 pct_text=_pct_text(row.done, row.total),
             )
@@ -865,6 +879,396 @@ def render_hash_progress(
     return table
 
 
+class HashProgressBoard:
+    """Thread-safe multi-track hash progress state with Rich rendering."""
+
+    def __init__(
+        self,
+        keys: Sequence[str] = ("src", "dst"),
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._order: list[str] = []
+        self._tracks: dict[str, dict[str, Any]] = {}
+        now = clock()
+        self._last_tick = now
+        for key in keys:
+            self._ensure_locked(str(key), now)
+
+    def _new_track(self, key: str, now: float) -> dict[str, Any]:
+        return {
+            "key": key,
+            "label": key,
+            "status": "waiting",
+            "total_files": 0,
+            "done_files": 0,
+            "total_bytes": 0,
+            "done_bytes": 0,
+            "rate": 0.0,
+            "last_bytes": 0,
+            "rate_initialized": False,
+            "last_time": now,
+        }
+
+    def _ensure_locked(self, key: str, now: float | None = None) -> dict[str, Any]:
+        track = self._tracks.get(key)
+        if track is None:
+            track = self._new_track(
+                key, self._clock() if now is None else now
+            )
+            self._tracks[key] = track
+            if key not in self._order:
+                self._order.append(key)
+        return track
+
+    def configure(self, key: str, label: str) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            track["label"] = label
+
+    def waiting(self, key: str) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            now = self._clock()
+            track.update(
+                status="waiting",
+                total_files=0,
+                done_files=0,
+                total_bytes=0,
+                done_bytes=0,
+                rate=0.0,
+                last_bytes=0,
+                rate_initialized=False,
+                last_time=now,
+            )
+
+    def scanning(self, key: str) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            if track["status"] == "hashing":
+                return
+            now = self._clock()
+            track.update(
+                status="scanning",
+                total_files=0,
+                done_files=0,
+                total_bytes=0,
+                done_bytes=0,
+                rate=0.0,
+                last_bytes=0,
+                rate_initialized=False,
+                last_time=now,
+            )
+
+    def start(self, key: str, total_files: int, total_bytes: int) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            now = self._clock()
+            track.update(
+                status="hashing",
+                total_files=max(0, int(total_files)),
+                done_files=0,
+                total_bytes=max(0, int(total_bytes)),
+                done_bytes=0,
+                rate=0.0,
+                last_bytes=0,
+                rate_initialized=False,
+                last_time=now,
+            )
+
+    def add_file(self, key: str, byte_count: int) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            if track["status"] != "hashing":
+                return
+            track["done_files"] += 1
+            track["done_bytes"] += max(0, int(byte_count))
+
+    def sync_progress(
+        self,
+        key: str,
+        *,
+        done_files: int,
+        total_files: int,
+        done_bytes: int,
+        total_bytes: int,
+        status: str = "hashing",
+    ) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            previous = track["status"]
+            track["total_files"] = max(0, int(total_files))
+            track["done_files"] = max(0, int(done_files))
+            track["total_bytes"] = max(0, int(total_bytes))
+            track["done_bytes"] = max(0, int(done_bytes))
+            track["status"] = status
+            if status != "hashing" or previous != "hashing":
+                track["rate"] = 0.0
+                track["last_bytes"] = track["done_bytes"]
+                track["rate_initialized"] = status == "done"
+                track["last_time"] = self._clock()
+
+    def complete(self, key: str) -> None:
+        with self._lock:
+            track = self._ensure_locked(key)
+            if track["status"] == "hashing":
+                track["done_files"] = track["total_files"]
+                track["done_bytes"] = track["total_bytes"]
+            track["status"] = "done"
+            track["rate"] = 0.0
+            track["last_bytes"] = track["done_bytes"]
+            track["last_time"] = self._clock()
+
+    def tick(self, now: float | None = None) -> None:
+        with self._lock:
+            current = self._clock() if now is None else now
+            dt = max(1e-6, current - self._last_tick)
+            self._last_tick = current
+            for track in self._tracks.values():
+                if track["status"] != "hashing":
+                    track["rate"] = 0.0
+                    track["last_bytes"] = track["done_bytes"]
+                    track["last_time"] = current
+                    continue
+                delta = max(
+                    0, int(track["done_bytes"]) - int(track["last_bytes"])
+                )
+                instant = float(delta) / dt
+                if not track["rate_initialized"]:
+                    if delta > 0:
+                        track["rate"] = instant
+                        track["rate_initialized"] = True
+                else:
+                    alpha = 1.0 - math.exp(-dt / 3.0)
+                    track["rate"] += alpha * (instant - float(track["rate"]))
+                track["last_bytes"] = track["done_bytes"]
+                track["last_time"] = current
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        self.tick()
+        with self._lock:
+            result: list[dict[str, Any]] = []
+            for key in self._order:
+                track = self._tracks[key]
+                item = dict(track)
+                remaining = max(
+                    0, int(track["total_bytes"]) - int(track["done_bytes"])
+                )
+                if track["status"] == "hashing":
+                    if remaining <= 0:
+                        item["eta"] = 0.0
+                    elif float(track["rate"]) > 0:
+                        item["eta"] = remaining / float(track["rate"])
+                    else:
+                        item["eta"] = None
+                elif track["status"] == "done":
+                    item["eta"] = 0.0
+                else:
+                    item["eta"] = None
+                result.append(item)
+            return result
+
+    def render(self, width: int) -> Group:
+        rows: list[Any] = []
+        for track in self.snapshot():
+            label = str(track["label"])
+            status = track["status"]
+            if status == "waiting":
+                rows.append(
+                    Text(
+                        f"{label}  {tr('等待开始…')}",
+                        style="bold #38BDF8",
+                    )
+                )
+                continue
+            if status == "scanning":
+                rows.append(
+                    Text(
+                        f"{label}  {tr('扫描目录…')}",
+                        style="bold #38BDF8",
+                    )
+                )
+                continue
+            if (
+                status == "done"
+                and int(track["total_files"]) <= 0
+                and int(track["total_bytes"]) <= 0
+            ):
+                rows.append(
+                    Text(
+                        f"{label}  {tr('已完成')}",
+                        style="bold #4ADE80",
+                    )
+                )
+                continue
+            rows.append(
+                render_hash_progress(
+                    label,
+                    done_files=int(track["done_files"]),
+                    total_files=int(track["total_files"]),
+                    done_bytes=int(track["done_bytes"]),
+                    total_bytes=int(track["total_bytes"]),
+                    rate=float(track["rate"]) if status == "hashing" else 0.0,
+                    eta=track["eta"] if status == "hashing" else 0.0,
+                    width=width,
+                )
+            )
+        return Group(*rows)
+
+
+def apply_hash_progress_update(
+    board: HashProgressBoard, key: str, header: dict[str, Any]
+) -> None:
+    """Apply one hash_progress CONTROL message from the remote agent."""
+
+    def _amount(name: str) -> int:
+        value = header.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return 0
+        return value
+
+    phase = header.get("phase")
+    if phase == "scanning":
+        board.scanning(key)
+        return
+    if phase == "hashing":
+        board.sync_progress(
+            key,
+            done_files=_amount("files_done"),
+            total_files=_amount("files_total"),
+            done_bytes=_amount("bytes_done"),
+            total_bytes=_amount("bytes_total"),
+            status="hashing",
+        )
+        return
+    if phase == "done":
+        board.sync_progress(
+            key,
+            done_files=_amount("files_done"),
+            total_files=_amount("files_total"),
+            done_bytes=_amount("bytes_done"),
+            total_bytes=_amount("bytes_total"),
+            status="done",
+        )
+
+
+class BoardHashSink:
+    """HashProgressSink adapter driving one track on a HashProgressBoard."""
+
+    def __init__(
+        self, board: HashProgressBoard, key: str, label: str
+    ) -> None:
+        self._board = board
+        self._key = key
+        board.configure(key, label)
+        board.scanning(key)
+
+    def start(self, total_files: int, total_bytes: int) -> None:
+        self._board.start(self._key, total_files, total_bytes)
+
+    def add_file(self, byte_count: int) -> None:
+        self._board.add_file(self._key, byte_count)
+
+    def stop(self) -> None:
+        self._board.complete(self._key)
+
+    def apply_remote_progress(self, header: dict[str, Any]) -> None:
+        apply_hash_progress_update(self._board, self._key, header)
+
+
+class HashProgressBoardUI:
+    """Background Rich Live renderer for a HashProgressBoard (CLI)."""
+
+    def __init__(
+        self,
+        board: HashProgressBoard,
+        console: Console,
+        *,
+        refresh_interval: float = 0.1,
+    ) -> None:
+        self._board = board
+        self._console = console
+        self._refresh = refresh_interval
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self.enabled = console.is_out_tty()
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._thread is not None
+
+    def start(self) -> None:
+        if not self.enabled:
+            return
+        with self._lock:
+            if self._thread is not None:
+                return
+            depth = self._console.palette.depth
+            color_system = (
+                None
+                if depth <= 0
+                else "truecolor"
+                if depth >= 24
+                else "256"
+                if depth >= 256
+                else "standard"
+            )
+            rich_console = RichConsole(
+                file=self._console.out,
+                force_terminal=True,
+                color_system=color_system,
+                highlight=False,
+                markup=False,
+                emoji=False,
+                soft_wrap=False,
+                legacy_windows=False,
+            )
+            self._stop.clear()
+            thread = threading.Thread(
+                target=self._run,
+                args=(rich_console,),
+                name="qfs-hash-board",
+                daemon=False,
+            )
+            self._thread = thread
+            thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            thread = self._thread
+            self._thread = None
+        if thread is not None:
+            thread.join()
+
+    def _size(self) -> tuple[int, int]:
+        try:
+            size = os.get_terminal_size(self._console.out.fileno())
+            return max(20, size.columns), max(3, size.lines)
+        except (OSError, ValueError, AttributeError):
+            size = shutil.get_terminal_size(fallback=(100, 24))
+            return max(20, size.columns), max(3, size.lines)
+
+    def _run(self, rich_console: RichConsole) -> None:
+        with Live(
+            console=rich_console,
+            auto_refresh=False,
+            transient=True,
+            screen=False,
+            redirect_stdout=False,
+            redirect_stderr=False,
+            vertical_overflow="visible",
+        ) as live:
+            while not self._stop.is_set():
+                width, _height = self._size()
+                live.update(self._board.render(width), refresh=True)
+                self._stop.wait(self._refresh)
+
+
 class TransferUI:
     """Background renderer/key handler for an interactive TTY transfer."""
 
@@ -976,7 +1380,12 @@ class TransferUI:
                     char = msvcrt.getwch()
                     if char in ("\x00", "\xe0"):
                         if msvcrt.kbhit():
-                            msvcrt.getwch()
+                            code = msvcrt.getwch()
+                            if char == "\xe0":
+                                if code == "H":
+                                    self._handle_key("\x1b[A")
+                                elif code == "P":
+                                    self._handle_key("\x1b[B")
                         continue
                     self._handle_key(char)
             else:
@@ -989,7 +1398,13 @@ class TransferUI:
                 data = os.read(fd, 64)
                 if not data:
                     return
-                if data.startswith(b"\x1b[") or data.startswith(b"\x1bO"):
+                if data.startswith(b"\x1b["):
+                    if data.startswith(b"\x1b[A"):
+                        self._handle_key("\x1b[A")
+                    elif data.startswith(b"\x1b[B"):
+                        self._handle_key("\x1b[B")
+                    return
+                if data.startswith(b"\x1bO"):
                     return
                 text = data.decode("utf-8", errors="ignore")
                 for char in text:
@@ -1000,6 +1415,12 @@ class TransferUI:
     def _handle_key(self, key: str) -> None:
         if key == "\x03":
             self._control.request_cancel()
+            return
+        if key == "\x1b[A":
+            self._control.adjust_workers(1)
+            return
+        if key == "\x1b[B":
+            self._control.adjust_workers(-1)
             return
         if key in ("q", "Q"):
             if self._cancel_armed:

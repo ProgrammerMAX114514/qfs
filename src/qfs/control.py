@@ -83,6 +83,7 @@ class ModeStatus:
     peak_rate: float | None
     peak_workers: int | None
     disk_active_percent: float | None
+    manual_workers: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,6 +504,7 @@ class TransferControl:
         self._high_streak = 0
         self._low_streak = 0
         self._last_disk_percent: float | None = None
+        self._manual_workers: int | None = None
 
         self._cpu_sampler = _CpuSampler()
         self._disk_sampler = _DiskSampler()
@@ -587,6 +589,7 @@ class TransferControl:
             peak_rate=self._peak_rate,
             peak_workers=self._peak_workers,
             disk_active_percent=self._last_disk_percent,
+            manual_workers=self._manual_workers,
         )
 
     def status(self) -> ModeStatus:
@@ -609,6 +612,11 @@ class TransferControl:
             else:
                 self._pause_state = PauseState.RUNNING
                 self._rate_initialized = False
+                self._overall_rate = 0.0
+                self._last_written_total = self._written_total
+                for slot in self._slots.values():
+                    slot.last_written = slot.written
+                    slot.rate = 0.0
                 self._high_streak = 0
                 self._low_streak = 0
             self._cond.notify_all()
@@ -643,9 +651,27 @@ class TransferControl:
                 return self._mode
             index = MODE_CYCLE.index(self._mode)
             self._mode = MODE_CYCLE[(index + 1) % len(MODE_CYCLE)]
+            # Switching the speed mode hands concurrency back to the scheduler.
+            self._manual_workers = None
             self._apply_mode_locked()
             self._cond.notify_all()
             return self._mode
+
+    def adjust_workers(self, delta: int) -> int:
+        """Manually raise or lower the concurrent worker count."""
+        with self._cond:
+            if self._cancelled:
+                return self._target
+            step = int(delta)
+            if step == 0:
+                return self._target
+            if self._calibrating:
+                self._finish_calibration_locked()
+            value = max(1, min(self._maximum, self._target + step))
+            self._manual_workers = value
+            self._set_target_locked(value)
+            self._cond.notify_all()
+            return value
 
     def checkpoint(self) -> None:
         with self._cond:
@@ -754,9 +780,12 @@ class TransferControl:
                     )
                 )
             remaining = max(0, self._total_bytes - self._total_done)
-            rate = self._overall_rate if self._rate_initialized else 0.0
-            if remaining == 0:
-                eta: float | None = 0.0
+            paused = self._pause_state is not PauseState.RUNNING
+            rate = 0.0 if paused else (
+                self._overall_rate if self._rate_initialized else 0.0
+            )
+            if paused or remaining == 0:
+                eta: float | None = 0.0 if remaining == 0 else None
             elif rate > 0:
                 eta = remaining / rate
             else:
@@ -773,6 +802,10 @@ class TransferControl:
     # ---- adaptive controller -------------------------------------------
 
     def _apply_mode_locked(self) -> None:
+        if self._manual_workers is not None:
+            # A manual concurrency override stays in charge until the speed
+            # mode is switched again.
+            return
         if self._mode in (SpeedMode.MEDIUM, SpeedMode.LOW) and not self._baseline_ready:
             self._rate_limit = None
             self._limiter.set_rate(None)
@@ -853,6 +886,17 @@ class TransferControl:
             self._last_tick_time = now_value
             delta = max(0, self._written_total - self._last_written_total)
             self._last_written_total = self._written_total
+            if self._pause_state is not PauseState.RUNNING:
+                # Paused: stop rate accounting and drop the smoothing state so
+                # the first window after resuming starts a fresh warm-up.
+                self._rate_initialized = False
+                self._overall_rate = 0.0
+                for slot in self._slots.values():
+                    slot.last_written = slot.written
+                    slot.rate = 0.0
+                self._high_streak = 0
+                self._low_streak = 0
+                return self._target
             warmup = self._update_rates_locked(delta, dt)
 
             cpu = mem = disk = None
@@ -876,6 +920,10 @@ class TransferControl:
             else:
                 waiting_count = waiting
             if delta <= 0 or self._active_files <= 0:
+                return self._target
+
+            if self._manual_workers is not None:
+                # Manual concurrency wins over the adaptive scheduler.
                 return self._target
 
             if self._mode is SpeedMode.AUTO:

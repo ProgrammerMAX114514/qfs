@@ -1276,10 +1276,19 @@ def _load_catalog() -> None:
     _register("模式：", en="Mode: ", tw="模式：", hk="模式：")
     _register("  状态：", en="  State: ", tw="  狀態：", hk="  狀態：")
     _register(
-        "  并发：{current}/{maximum}  {limit}",
-        en="  Workers: {current}/{maximum}  {limit}",
-        tw="  並行：{current}/{maximum}  {limit}",
-        hk="  並行：{current}/{maximum}  {limit}",
+        "  并发：{current}/{maximum}{manual}  {limit}",
+        en="  Workers: {current}/{maximum}{manual}  {limit}",
+        tw="  並行：{current}/{maximum}{manual}  {limit}",
+        hk="  並行：{current}/{maximum}{manual}  {limit}",
+    )
+    _register("（手动）", en=" (manual)", tw="（手動）", hk="（手動）")
+    _register("↑/↓", en="↑/↓", tw="↑/↓", hk="↑/↓")
+    _register("并发", en="workers", tw="並行數", hk="並行數")
+    _register(
+        "手动增减并发（1 到 {maximum}）；按 S 切回自动调度",
+        en="Adjust concurrency manually (1 to {maximum}); press S to return to automatic scheduling",
+        tw="手動增減並行數（1 到 {maximum}）；按 S 切回自動調度",
+        hk="手動增減並行數（1 到 {maximum}）；按 S 切回自動調度",
     )
     _register(
         "标准输入不是终端，按键不可用",
@@ -2095,6 +2104,8 @@ def _load_catalog() -> None:
         hk="正在計算雜湊與計劃 — {name}",
     )
     _register("准备扫描目录…", en="Preparing to scan directories...", tw="準備掃描目錄……", hk="準備掃描目錄……")
+    _register("等待开始…", en="Waiting to start...", tw="等待開始……", hk="等待開始……")
+    _register("扫描目录…", en="Scanning directory...", tw="掃描目錄……", hk="掃描目錄……")
     _register(
         "哈希在任务边界停止；会话已保存，可稍后恢复。",
         en="Hashing stops at a task boundary; the session is saved and can be resumed later.",
