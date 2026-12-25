@@ -38,6 +38,7 @@ from qfs.fs import (
     validate_rel_path,
 )
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
+from qfs.pathprofiles import PathProfile, default_profile, resolve_profile
 
 SCHEMA_VERSION = 1
 _ROLE_FILES = {
@@ -70,13 +71,15 @@ def temp_table_path(root: Path) -> Path:
     return tmp_dir / f"hashes-{uuid.uuid4().hex}.sqlite3"
 
 
-def _validate_entry_for_write(entry: Entry) -> None:
+def _validate_entry_for_write(
+    entry: Entry, profile: PathProfile | None = None
+) -> None:
     validate_rel_path(entry.rel_path)
     if entry.rel_path == ".qfs" or entry.rel_path.startswith(".qfs/"):
         raise TableError(
             tr("保留路径不得写入哈希表：{path}").format(path=entry.rel_path)
         )
-    if entry.path_key != make_path_key(entry.rel_path):
+    if entry.path_key != make_path_key(entry.rel_path, profile):
         raise TableError(
             tr("路径键与相对路径不一致：{path}").format(path=entry.rel_path)
         )
@@ -100,10 +103,14 @@ def _validate_entry_for_write(entry: Entry) -> None:
         )
 
 
-def _insert_rows(conn: sqlite3.Connection, entries: Iterable[Entry]) -> None:
+def _insert_rows(
+    conn: sqlite3.Connection,
+    entries: Iterable[Entry],
+    profile: PathProfile | None = None,
+) -> None:
     rows = []
     for entry in entries:
-        _validate_entry_for_write(entry)
+        _validate_entry_for_write(entry, profile)
         rows.append(
             (
                 entry.path_key,
@@ -129,6 +136,7 @@ def write_snapshot(
     entries: dict[str, Entry],
 ) -> int:
     """Atomically replace one role's hash table with a complete snapshot."""
+    profile = default_profile()
     created_ns = time.time_ns()
     final = table_path(root, role) if _table_file_exists(root, role) else None
     if final is None:
@@ -147,9 +155,10 @@ def write_snapshot(
             ("created_ns", str(created_ns)),
             ("rules_json", rules.canonical_json),
             ("rules_sha256", rules.digest),
+            ("path_profile", profile.name),
         ]
         conn.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", meta_rows)
-        _insert_rows(conn, entries.values())
+        _insert_rows(conn, entries.values(), profile)
         conn.commit()
         conn.close()
         conn = None
@@ -212,6 +221,13 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
         canonical = json.dumps(list(rules), ensure_ascii=False, separators=(",", ":"))
         if canonical != rules_json:
             raise TableError(tr("rules_json 不是规范格式。"))
+        profile_name = meta.get("path_profile", default_profile().name)
+        try:
+            profile = resolve_profile(profile_name)
+        except ValueError as exc:
+            raise TableError(
+                tr("不支持的路径规则：{profile}").format(profile=profile_name)
+            ) from exc
         import hashlib
 
         digest = hashlib.sha256(rules_json.encode("utf-8")).hexdigest()
@@ -224,7 +240,7 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
         )
         for path_key, rel_path, kind_text, size, mtime_ns, digest_blob in cursor:
             _validate_rel_path_as_table(rel_path)
-            if path_key != make_path_key(rel_path):
+            if path_key != make_path_key(rel_path, profile):
                 raise TableError(
                     tr("路径键不匹配：{path}").format(path=rel_path)
                 )
@@ -273,6 +289,7 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
             rules_sha256=meta["rules_sha256"],
             created_ns=created_ns,
             entries=entries,
+            profile=profile.name,
         )
     except TableError:
         raise
@@ -360,14 +377,21 @@ def update_snapshot_entries(
         conn.execute("BEGIN IMMEDIATE")
         meta_rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         _check_meta({str(k): str(v) for k, v in meta_rows.items()}, role)
+        profile_name = str(meta_rows.get("path_profile", default_profile().name))
+        try:
+            profile = resolve_profile(profile_name)
+        except ValueError as exc:
+            raise TableError(
+                tr("不支持的路径规则：{profile}").format(profile=profile_name)
+            ) from exc
         conn.executemany(
             "DELETE FROM entries WHERE path_key = ?",
             [(key,) for key in delete_list],
         )
         for entry in upsert_list:
-            _validate_entry_for_write(entry)
+            _validate_entry_for_write(entry, profile)
             conn.execute("DELETE FROM entries WHERE path_key = ?", (entry.path_key,))
-        _insert_rows(conn, upsert_list)
+        _insert_rows(conn, upsert_list, profile)
         conn.commit()
     except TableError:
         if conn is not None:

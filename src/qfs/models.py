@@ -49,12 +49,15 @@ class HashSnapshot:
     rules_sha256: str
     created_ns: int
     entries: dict[str, Entry] = field(default_factory=dict)
+    profile: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class TransferItem:
     entry: Entry
     overwrite: bool
+    target_rel_path: str | None = None
+    target_path_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

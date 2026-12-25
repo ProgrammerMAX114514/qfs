@@ -1,0 +1,260 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""CLI handlers for qfs agent, pair, and peer commands."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import sys
+import time
+
+from qfs.agent_config import AgentConfigStore, effective_config
+from qfs.errors import UsageError
+from qfs.i18n import tr
+from qfs.net.identity import (
+    PeerStore,
+    TrustedClients,
+    client_state_dir,
+)
+from qfs.net.pairing import pair_with_agent
+from qfs.net.permissions import parse_root_mode
+from qfs.net.server import AgentServer
+from qfs.net.uri import format_endpoint, parse_host_port, parse_remote_endpoint
+from qfs.output import Console
+
+
+def _read_tty_key(timeout: float = 0.2) -> str | None:
+    if os.name == "nt":
+        import msvcrt
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if msvcrt.kbhit():
+                return msvcrt.getwch()
+            time.sleep(0.03)
+        return None
+    import select
+
+    try:
+        ready, _w, _x = select.select([sys.stdin], [], [], timeout)
+    except (OSError, ValueError):
+        return None
+    if not ready:
+        return None
+    try:
+        return sys.stdin.read(1)
+    except OSError:
+        return None
+
+
+def _agent_key_loop(server: AgentServer, console: Console) -> None:
+    console.message(tr("按 P 生成一次性配对码，按 Ctrl-C 退出。"))
+    while True:
+        key = _read_tty_key()
+        if key is None:
+            continue
+        if key in ("p", "P"):
+            invite = server.invitations.create_invitation()
+            console.message(
+                tr(
+                    "一次性配对码：{code}（5 分钟内有效，仅可使用一次）"
+                ).format(code=invite.code)
+            )
+
+
+def _run_agent_foreground(args: argparse.Namespace, console: Console) -> int:
+    store = AgentConfigStore()
+    stored = store.load()
+    config = effective_config(
+        stored,
+        listen=getattr(args, "listen", None),
+        root_overrides=getattr(args, "root", None) or None,
+    )
+    if not config.roots:
+        raise UsageError(
+            tr("尚未配置允许的根目录，请先使用 qfs agent root add 添加。")
+        )
+    server = AgentServer(config)
+    host, port = server.bind()
+    console.message(
+        tr("qfs agent 已启动，监听 {address}").format(
+            address=format_endpoint(host, port)
+        )
+    )
+    console.message(
+        tr("设备指纹：{fingerprint}").format(
+            fingerprint=server.identity.device_id
+        )
+    )
+    for root in config.roots:
+        console.message(
+            tr("允许根 {alias}（{mode}）：{path}").format(
+                alias=root.alias, mode=root.mode.value, path=root.path
+            )
+        )
+    if not console.is_in_tty():
+        console.message(
+            tr("标准输入不是终端，无法通过 P 生成配对码。")
+        )
+    server.start_background()
+    try:
+        if console.is_in_tty():
+            _agent_key_loop(server, console)
+        else:
+            server.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+    console.message(tr("qfs agent 已停止。"))
+    return 0
+
+
+def _print_roots(console: Console, config) -> None:
+    if not config.roots:
+        console.message(tr("允许的根目录：无"))
+        return
+    console.message(tr("允许的根目录："))
+    for root in config.roots:
+        console.message(
+            f"  {root.alias}  [{root.mode.value}]  {root.path}"
+        )
+
+
+def run_agent_command(args: argparse.Namespace, console: Console) -> int:
+    command = getattr(args, "agent_command", None)
+    if command is None:
+        return _run_agent_foreground(args, console)
+    store = AgentConfigStore()
+    if command == "config":
+        sub = getattr(args, "agent_config_command", None)
+        if sub == "show":
+            config = store.load()
+            console.message(
+                tr("监听地址：{address}").format(
+                    address=config.listen_address
+                )
+            )
+            _print_roots(console, config)
+            return 0
+        if sub == "set-listen":
+            host, port = parse_host_port(args.address, default_port=None)
+            store.set_listen(host, port)
+            console.message(
+                tr("已更新监听地址：{address}").format(
+                    address=format_endpoint(host, port)
+                )
+            )
+            return 0
+    if command == "root":
+        sub = getattr(args, "agent_root_command", None)
+        if sub == "add":
+            store.add_root(
+                args.alias, args.path, parse_root_mode(args.mode)
+            )
+            console.message(
+                tr("已添加根目录：{alias}（{mode}）→ {path}").format(
+                    alias=args.alias, mode=args.mode, path=args.path
+                )
+            )
+            return 0
+        if sub == "list":
+            _print_roots(console, store.load())
+            return 0
+        if sub == "set-mode":
+            store.set_root_mode(
+                args.alias, parse_root_mode(args.mode)
+            )
+            console.message(
+                tr("已更新根权限：{alias} → {mode}").format(
+                    alias=args.alias, mode=args.mode
+                )
+            )
+            return 0
+        if sub == "remove":
+            store.remove_root(args.alias)
+            console.message(
+                tr("已移除根目录：{alias}").format(alias=args.alias)
+            )
+            return 0
+    if command == "peer":
+        sub = getattr(args, "agent_peer_command", None)
+        clients = TrustedClients(store.state_dir)
+        if sub == "list":
+            items = clients.list()
+            if not items:
+                console.message(tr("暂无受信任的客户端。"))
+                return 0
+            for item in items:
+                console.message(
+                    f"{item.device_id}  {item.paired_at}"
+                )
+            return 0
+        if sub == "revoke":
+            removed = clients.revoke(args.selector)
+            console.message(
+                tr("已撤销客户端信任：{device}").format(
+                    device=removed.device_id[:16]
+                )
+            )
+            return 0
+    raise UsageError(
+        tr("未知命令：{command}").format(command=str(command))
+    )
+
+
+def run_pair_command(args: argparse.Namespace, console: Console) -> int:
+    host, port = parse_remote_endpoint(args.uri)
+    try:
+        code = getpass.getpass(tr("请输入一次性配对码："))
+    except EOFError as exc:
+        raise UsageError(tr("未输入配对码。")) from exc
+    if not code.strip():
+        raise UsageError(tr("配对码不能为空。"))
+    peer = pair_with_agent(host, port, code, name=args.name)
+    console.message(
+        tr("已配对设备：{name}（{id}）@{address}").format(
+            name=peer.name, id=peer.id, address=peer.endpoint_label
+        )
+    )
+    return 0
+
+
+def run_peer_command(args: argparse.Namespace, console: Console) -> int:
+    store = PeerStore(client_state_dir())
+    command = getattr(args, "peer_command", None)
+    if command == "list":
+        peers = store.list()
+        if not peers:
+            console.message(tr("尚未配对任何设备。"))
+            return 0
+        for peer in peers:
+            console.message(
+                f"{peer.name}  {peer.id}  {peer.endpoint_label}"
+            )
+        return 0
+    if command == "remove":
+        removed = store.remove(args.selector)
+        console.message(
+            tr("已移除设备：{name}（{id}）").format(
+                name=removed.name, id=removed.id[:16]
+            )
+        )
+        return 0
+    raise UsageError(
+        tr("未知命令：{command}").format(command=str(command))
+    )

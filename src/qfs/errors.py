@@ -39,6 +39,33 @@ class TableError(QfsError):
     """Hash table is missing, corrupt, or incompatible."""
 
 
+class PortableError(QfsError):
+    """Portable snapshot encoding, decoding, or conversion failed."""
+
+
+class RemoteError(QfsError):
+    """A remote agent operation failed or could not be authenticated."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        args: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.args_data = args or {}
+
+
+class ProtocolError(RemoteError):
+    """A framed protocol message was malformed or unsupported."""
+
+
+class SnapshotError(QfsError):
+    """Offline snapshot signing, verification, or storage failed."""
+
+
 class ScanError(QfsError):
     """A scan or hash pass could not produce a complete snapshot."""
 

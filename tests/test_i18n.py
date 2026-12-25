@@ -41,7 +41,7 @@ _TRANSLATED = (Language.EN_US, Language.ZH_TW, Language.ZH_HK)
 
 def _literal_tr_keys() -> set[str]:
     keys: set[str] = set()
-    for path in sorted(_SRC_ROOT.glob("*.py")):
+    for path in sorted(_SRC_ROOT.rglob("*.py")):
         if path.name == "i18n.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))

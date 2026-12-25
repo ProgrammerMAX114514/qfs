@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import sys
@@ -46,9 +47,27 @@ from textual.widgets import (
     TextArea,
 )
 
-from qfs.errors import CancelledError, PlanError, QfsError
+from qfs.errors import CancelledError, PlanError, QfsError, UsageError
 from qfs.exclude import ExcludeRules
 from qfs.fs import ensure_roots_distinct, validate_root
+from qfs.net.client import (
+    RemoteSession,
+    remote_list_dir,
+    remote_roots,
+)
+from qfs.net.identity import Peer, PeerStore, client_state_dir
+from qfs.net.pairing import pair_with_agent
+from qfs.net.uri import (
+    RemoteTarget,
+    parse_remote_target,
+    validate_alias,
+    validate_subpath,
+)
+from qfs.remote_sync import (
+    RemotePrepared,
+    execute_remote_prepared,
+    prepare_remote_sync,
+)
 from qfs.i18n import (
     SUPPORTED_LANGUAGES,
     Language,
@@ -67,6 +86,8 @@ from qfs.sync import (
 )
 from qfs.ui import render_dashboard, render_hash_progress
 from qfs.wizard_state import (
+    DST_LOCAL,
+    DST_REMOTE,
     MODE_ADVANCED,
     MODE_SIMPLE,
     PHASE_CONFIG,
@@ -589,6 +610,18 @@ class NewSessionScreen(WizardScreen):
         self.app.show_home()
 
 
+def _remote_mode_label(mode: str) -> str:
+    if mode == "ro":
+        return tr("根权限：ro（仅哈希与只读预览，不能写入目标）")
+    if mode == "rw":
+        return tr("根权限：rw（可新建与覆盖文件，不能删除或处理冲突）")
+    if mode == "full":
+        return tr("根权限：full（允许删除、隔离与强制处理冲突）")
+    if mode:
+        return tr("根权限：未知（{mode}）").format(mode=mode)
+    return tr("根权限：请选择允许根目录。")
+
+
 class ConfigScreen(WizardScreen):
     BINDINGS = [Binding("escape", "to_sessions", "会话列表", show=False)]
 
@@ -596,10 +629,46 @@ class ConfigScreen(WizardScreen):
         super().__init__()
         self._session = session
         self._loading = True
+        self._peers: list[Peer] = []
+        self._roots: list[dict[str, str]] = []
+        self._roots_generation = 0
+        if session.options.is_remote:
+            self._peers = self._load_peers_safe()
+
+    def _load_peers_safe(self) -> list[Peer]:
+        try:
+            return PeerStore(client_state_dir()).list()
+        except Exception:
+            return []
+
+    def _peer_options(self) -> list[tuple[str, str]]:
+        return [
+            (
+                f"{peer.name} — {peer.endpoint_label} ({peer.id[:12]})",
+                peer.id,
+            )
+            for peer in self._peers
+        ]
+
+    def _root_options(self) -> list[tuple[str, str]]:
+        return [
+            (f"{root['alias']}  [{root['mode']}]", root["alias"])
+            for root in self._roots
+            if isinstance(root.get("alias"), str)
+            and isinstance(root.get("mode"), str)
+        ]
 
     def compose(self) -> ComposeResult:
         session = self._session
         opts = session.options
+        peer_values = [value for _, value in self._peer_options()]
+        root_values = [value for _, value in self._root_options()]
+        peer_value = (
+            opts.remote_peer_id if opts.remote_peer_id in peer_values else None
+        )
+        root_value = (
+            opts.remote_alias if opts.remote_alias in root_values else None
+        )
         with Vertical(classes="page"):
             yield Static(
                 tr("向导配置 — {name}").format(name=session.name),
@@ -616,6 +685,16 @@ class ConfigScreen(WizardScreen):
                     allow_blank=False,
                     id="cfg-mode",
                 )
+                yield Label(tr("目标类型："), classes="inline-label")
+                yield Select(
+                    [
+                        (tr("本地目录"), DST_LOCAL),
+                        (tr("远端设备（已配对 agent）"), DST_REMOTE),
+                    ],
+                    value=opts.dst_type,
+                    allow_blank=False,
+                    id="cfg-dst-type",
+                )
             with VerticalScroll(id="config-scroll"):
                 yield Label(tr("源目录"), classes="field-label")
                 with Horizontal(classes="field-row"):
@@ -625,14 +704,65 @@ class ConfigScreen(WizardScreen):
                         id="src-input",
                     )
                     yield Button(tr("浏览…"), id="browse-src")
-                yield Label(tr("目标目录"), classes="field-label")
-                with Horizontal(classes="field-row"):
-                    yield Input(
-                        value=opts.dst,
-                        placeholder=tr("目标目录路径（必填，不存在时可创建）"),
-                        id="dst-input",
+                with Vertical(id="local-dst-panel"):
+                    yield Label(tr("目标目录"), classes="field-label")
+                    with Horizontal(classes="field-row"):
+                        yield Input(
+                            value=opts.dst,
+                            placeholder=tr("目标目录路径（必填，不存在时可创建）"),
+                            id="dst-input",
+                        )
+                        yield Button(tr("浏览…"), id="browse-dst")
+                with Vertical(id="remote-dst-panel"):
+                    yield Label(tr("远端设备"), classes="field-label")
+                    with Horizontal(classes="field-row"):
+                        yield Select(
+                            self._peer_options(),
+                            value=peer_value if peer_value else Select.NULL,
+                            allow_blank=True,
+                            prompt=tr("选择已配对设备"),
+                            id="cfg-remote-peer",
+                        )
+                        yield Button(tr("刷新"), id="btn-refresh-peers")
+                        yield Button(tr("配对设备…"), id="btn-pair")
+                    yield Static(
+                        "",
+                        id="remote-endpoint-label",
+                        classes="session-detail",
+                        markup=False,
                     )
-                    yield Button(tr("浏览…"), id="browse-dst")
+                    yield Label(tr("允许根目录"), classes="field-label")
+                    with Horizontal(classes="field-row"):
+                        yield Select(
+                            self._root_options(),
+                            value=root_value if root_value else Select.NULL,
+                            allow_blank=True,
+                            prompt=tr("选择允许根目录"),
+                            id="cfg-remote-alias",
+                        )
+                        yield Button(tr("刷新根"), id="btn-refresh-roots")
+                        yield Button(tr("浏览目录…"), id="btn-browse-remote")
+                    yield Static(
+                        "",
+                        id="remote-mode-label",
+                        classes="session-detail",
+                        markup=False,
+                    )
+                    yield Label(
+                        tr("子路径（可选，仅限允许根内）"),
+                        classes="field-label",
+                    )
+                    yield Input(
+                        value=opts.remote_subpath,
+                        placeholder=tr("例如 photos/2026（留空表示根目录）"),
+                        id="remote-subpath-input",
+                    )
+                    yield Static(
+                        "",
+                        id="remote-status",
+                        classes="hint",
+                        markup=False,
+                    )
                 with Vertical(id="advanced"):
                     yield Label(
                         tr("排除规则（Git 风格，每行一条）"),
@@ -719,6 +849,14 @@ class ConfigScreen(WizardScreen):
     def on_mount(self) -> None:
         self._loading = False
         self._apply_mode_visibility()
+        self._apply_dst_type_visibility()
+        self._sync_remote_labels()
+        if self._session.options.is_remote:
+            if not self._peers:
+                self._set_remote_status(
+                    tr("尚未配对任何设备，请先点击“配对设备…”。")
+                )
+            self._refresh_roots_async()
         if not self._session.options.src:
             self.query_one("#src-input", Input).focus()
         else:
@@ -728,6 +866,14 @@ class ConfigScreen(WizardScreen):
         advanced = self.query_one("#advanced")
         advanced.display = self._session.mode == MODE_ADVANCED
 
+    def _apply_dst_type_visibility(self) -> None:
+        remote = self._session.options.is_remote
+        try:
+            self.query_one("#local-dst-panel").display = not remote
+            self.query_one("#remote-dst-panel").display = remote
+        except Exception:
+            pass
+
     def _save_silent(self) -> None:
         if self._loading:
             return
@@ -736,13 +882,322 @@ class ConfigScreen(WizardScreen):
     def _set_error(self, message: str) -> None:
         self.query_one("#cfg-error", Label).update(message)
 
+    def _set_remote_status(self, message: str) -> None:
+        try:
+            self.query_one("#remote-status", Static).update(message)
+        except Exception:
+            pass
+
+    def _current_peer(self) -> Peer | None:
+        opts = self._session.options
+        for peer in self._peers:
+            if peer.id == opts.remote_peer_id:
+                return peer
+        return None
+
+    def _sync_remote_labels(self) -> None:
+        opts = self._session.options
+        try:
+            endpoint = self.query_one("#remote-endpoint-label", Static)
+            mode_label = self.query_one("#remote-mode-label", Static)
+        except Exception:
+            return
+        if not opts.is_remote:
+            endpoint.update("")
+            mode_label.update("")
+            return
+        peer = self._current_peer()
+        if opts.remote_peer_id:
+            name = opts.remote_peer_name or (peer.name if peer else "")
+            endpoint_text = f"{opts.remote_host}:{opts.remote_port}"
+            if opts.remote_host and ":" in opts.remote_host:
+                endpoint_text = f"[{opts.remote_host}]:{opts.remote_port}"
+            if name:
+                endpoint.update(
+                    tr("远端：{name}（{endpoint}）\n设备指纹：{peer_id}").format(
+                        name=name,
+                        endpoint=endpoint_text,
+                        peer_id=opts.remote_peer_id,
+                    )
+                )
+            else:
+                endpoint.update(
+                    tr("远端：{endpoint}\n设备指纹：{peer_id}").format(
+                        endpoint=endpoint_text,
+                        peer_id=opts.remote_peer_id,
+                    )
+                )
+        else:
+            endpoint.update(tr("尚未选择已配对设备。"))
+        mode_label.update(
+            _remote_mode_label(opts.remote_mode)
+            if opts.remote_alias
+            else _remote_mode_label("")
+        )
+
+    def _refresh_peers_ui(self, *, select_id: str | None = None) -> None:
+        was_loading = self._loading
+        self._loading = True
+        try:
+            self._peers = self._load_peers_safe()
+            select = self.query_one("#cfg-remote-peer", Select)
+            select.set_options(self._peer_options())
+            target_id = select_id or self._session.options.remote_peer_id
+            if target_id and any(
+                peer.id == target_id for peer in self._peers
+            ):
+                select.value = target_id
+            else:
+                try:
+                    select.value = Select.NULL
+                except Exception:
+                    pass
+        finally:
+            self._loading = was_loading
+
+    def _refresh_roots_async(self) -> None:
+        opts = self._session.options
+        peer = self._current_peer()
+        self._roots_generation += 1
+        generation = self._roots_generation
+        if peer is None:
+            self._roots = []
+            self._apply_roots_ui()
+            return
+        self._roots = []
+        self._apply_roots_ui()
+        if not self._loading:
+            self._set_remote_status(tr("正在读取远端允许根目录…"))
+        peer_id = peer.id
+        target = RemoteTarget(host=peer.host, port=peer.port, alias="probe")
+
+        def work() -> None:
+            try:
+                with RemoteSession(target) as session:
+                    roots = remote_roots(session)
+            except BaseException as exc:
+                message = str(exc) or type(exc).__name__
+                self._call_ui(
+                    self._on_roots_failed, peer_id, generation, message
+                )
+            else:
+                self._call_ui(
+                    self._on_roots_loaded, peer_id, generation, roots
+                )
+
+        threading.Thread(
+            target=work, name="qfs-wizard-roots", daemon=True
+        ).start()
+
+    def _call_ui(self, callback: Any, *args: Any) -> None:
+        try:
+            self.app.call_from_thread(callback, *args)
+        except Exception:
+            pass
+
+    def _apply_roots_ui(self) -> None:
+        was_loading = self._loading
+        self._loading = True
+        try:
+            select = self.query_one("#cfg-remote-alias", Select)
+            select.set_options(self._root_options())
+            opts = self._session.options
+            aliases = [root["alias"] for root in self._roots]
+            if opts.remote_alias in aliases:
+                select.value = opts.remote_alias
+            else:
+                try:
+                    select.value = Select.NULL
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        finally:
+            self._loading = was_loading
+        self._sync_remote_labels()
+
+    def _on_roots_loaded(
+        self,
+        peer_id: str,
+        generation: int,
+        roots: list[dict[str, str]],
+    ) -> None:
+        opts = self._session.options
+        if generation != self._roots_generation or opts.remote_peer_id != peer_id:
+            return
+        self._roots = [
+            root
+            for root in roots
+            if isinstance(root.get("alias"), str)
+            and isinstance(root.get("mode"), str)
+        ]
+        was_loading = self._loading
+        self._loading = True
+        try:
+            select = self.query_one("#cfg-remote-alias", Select)
+            select.set_options(self._root_options())
+            aliases = [root["alias"] for root in self._roots]
+            if opts.remote_alias in aliases:
+                chosen = opts.remote_alias
+            elif self._roots:
+                chosen = self._roots[0]["alias"]
+            else:
+                chosen = ""
+            if chosen:
+                select.value = chosen
+                opts.remote_alias = chosen
+                opts.remote_mode = next(
+                    root["mode"]
+                    for root in self._roots
+                    if root["alias"] == chosen
+                )
+            else:
+                try:
+                    select.value = Select.NULL
+                except Exception:
+                    pass
+                opts.remote_alias = ""
+                opts.remote_mode = ""
+                opts.remote_subpath = ""
+        finally:
+            self._loading = was_loading
+        self._sync_remote_labels()
+        if self._roots:
+            self._set_remote_status(
+                tr("已读取 {count} 个允许根目录。").format(
+                    count=len(self._roots)
+                )
+            )
+            if not opts.remote_subpath:
+                try:
+                    field = self.query_one("#remote-subpath-input", Input)
+                    self._loading = True
+                    try:
+                        field.value = ""
+                    finally:
+                        self._loading = False
+                except Exception:
+                    pass
+        else:
+            self._set_remote_status(tr("该远端设备没有配置允许根目录。"))
+        self._save_silent()
+
+    def _on_roots_failed(
+        self, peer_id: str, generation: int, message: str
+    ) -> None:
+        opts = self._session.options
+        if generation != self._roots_generation or opts.remote_peer_id != peer_id:
+            return
+        self._roots = []
+        self._apply_roots_ui()
+        self._set_remote_status(
+            tr("读取远端允许根目录失败：{error}").format(error=message)
+        )
+
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "cfg-mode":
+        if self._loading:
+            event.stop()
+            return
+        select_id = event.select.id
+        opts = self._session.options
+        if select_id == "cfg-mode":
             value = event.value
+            if value == self._session.mode:
+                event.stop()
+                return
             if value in (MODE_SIMPLE, MODE_ADVANCED):
                 self._session.mode = value
                 self._apply_mode_visibility()
                 self._save_silent()
+            event.stop()
+            return
+        if select_id == "cfg-dst-type":
+            value = event.value
+            if value == opts.dst_type:
+                event.stop()
+                return
+            if value in (DST_LOCAL, DST_REMOTE):
+                opts.dst_type = value
+                self._apply_dst_type_visibility()
+                if value == DST_REMOTE:
+                    self._refresh_peers_ui()
+                    if not self._peers:
+                        self._set_remote_status(
+                            tr("尚未配对任何设备，请先点击“配对设备…”。")
+                        )
+                    else:
+                        self._refresh_roots_async()
+                self._set_error("")
+                self._save_silent()
+            event.stop()
+            return
+        if select_id == "cfg-remote-peer":
+            value = event.value
+            if (value if isinstance(value, str) else "") == opts.remote_peer_id:
+                event.stop()
+                return
+            peer = (
+                next((p for p in self._peers if p.id == value), None)
+                if isinstance(value, str)
+                else None
+            )
+            if peer is None:
+                opts.remote_peer_id = ""
+                opts.remote_peer_name = ""
+                opts.remote_host = ""
+                opts.remote_port = 7443
+                opts.remote_alias = ""
+                opts.remote_subpath = ""
+                opts.remote_mode = ""
+                self._roots = []
+                self._apply_roots_ui()
+            else:
+                opts.remote_peer_id = peer.id
+                opts.remote_peer_name = peer.name
+                opts.remote_host = peer.host
+                opts.remote_port = peer.port
+                opts.remote_alias = ""
+                opts.remote_subpath = ""
+                opts.remote_mode = ""
+                self._roots = []
+                self._apply_roots_ui()
+                self._refresh_roots_async()
+            self._sync_remote_labels()
+            self._set_error("")
+            self._save_silent()
+            event.stop()
+            return
+        if select_id == "cfg-remote-alias":
+            value = event.value
+            if (value if isinstance(value, str) else "") == opts.remote_alias:
+                event.stop()
+                return
+            if isinstance(value, str) and value:
+                opts.remote_alias = value
+                opts.remote_mode = next(
+                    (
+                        root["mode"]
+                        for root in self._roots
+                        if root["alias"] == value
+                    ),
+                    "",
+                )
+            else:
+                opts.remote_alias = ""
+                opts.remote_mode = ""
+            opts.remote_subpath = ""
+            try:
+                field = self.query_one("#remote-subpath-input", Input)
+                self._loading = True
+                try:
+                    field.value = ""
+                finally:
+                    self._loading = False
+            except Exception:
+                pass
+            self._sync_remote_labels()
+            self._set_error("")
+            self._save_silent()
             event.stop()
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -754,6 +1209,8 @@ class ConfigScreen(WizardScreen):
             opts.src = event.value
         elif input_id == "dst-input":
             opts.dst = event.value
+        elif input_id == "remote-subpath-input":
+            opts.remote_subpath = event.value.strip()
         elif input_id == "jobs-input":
             raw = event.value.strip()
             opts.jobs = int(raw) if raw.isdigit() and int(raw) > 0 else None
@@ -809,6 +1266,83 @@ class ConfigScreen(WizardScreen):
             self.app.show_sessions()
         elif button_id == "cfg-next":
             self._submit()
+        elif button_id == "btn-pair":
+            self.app.push_screen(
+                PairingScreen(), callback=self._after_pair
+            )
+        elif button_id == "btn-refresh-peers":
+            self._refresh_peers_ui()
+            if not self._peers:
+                self._set_remote_status(
+                    tr("尚未配对任何设备，请先点击“配对设备…”。")
+                )
+            else:
+                self._refresh_roots_async()
+        elif button_id == "btn-refresh-roots":
+            self._refresh_roots_async()
+        elif button_id == "btn-browse-remote":
+            self._browse_remote()
+
+    def _after_pair(self, peer: Peer | None) -> None:
+        if peer is None:
+            return
+        opts = self._session.options
+        opts.dst_type = DST_REMOTE
+        opts.remote_peer_id = peer.id
+        opts.remote_peer_name = peer.name
+        opts.remote_host = peer.host
+        opts.remote_port = peer.port
+        opts.remote_alias = ""
+        opts.remote_subpath = ""
+        opts.remote_mode = ""
+        self._refresh_peers_ui(select_id=peer.id)
+        self._apply_dst_type_visibility()
+        self._sync_remote_labels()
+        self._set_error("")
+        self._set_remote_status(
+            tr("配对成功：{name}（{endpoint}）").format(
+                name=peer.name, endpoint=peer.endpoint_label
+            )
+        )
+        self._save_silent()
+        self._refresh_roots_async()
+
+    def _browse_remote(self) -> None:
+        opts = self._session.options
+        peer = self._current_peer()
+        if peer is None:
+            self._set_remote_status(
+                tr("请选择已配对设备，或先配对设备。")
+            )
+            return
+        if not opts.remote_alias:
+            self._set_remote_status(tr("请选择远端允许根目录。"))
+            return
+        self.app.push_screen(
+            RemoteBrowserScreen(
+                host=opts.remote_host,
+                port=opts.remote_port,
+                alias=opts.remote_alias,
+                initial=opts.remote_subpath,
+            ),
+            callback=self._after_remote_browse,
+        )
+
+    def _after_remote_browse(self, subpath: str | None) -> None:
+        if subpath is None:
+            return
+        self._session.options.remote_subpath = subpath
+        try:
+            field = self.query_one("#remote-subpath-input", Input)
+            self._loading = True
+            try:
+                field.value = subpath
+            finally:
+                self._loading = False
+        except Exception:
+            pass
+        self._set_error("")
+        self._save_silent()
 
     def _browse(self, target_input_id: str, title: str) -> None:
         current = self.query_one(f"#{target_input_id}", Input).value.strip()
@@ -898,8 +1432,43 @@ class ConfigScreen(WizardScreen):
             return opts, error
         if not opts.src:
             return opts, tr("请填写源目录路径。")
-        if not opts.dst:
-            return opts, tr("请填写目标目录路径。")
+        if opts.is_remote:
+            peer_sel = self.query_one("#cfg-remote-peer", Select).value
+            if isinstance(peer_sel, str) and peer_sel:
+                peer = next(
+                    (p for p in self._peers if p.id == peer_sel), None
+                )
+                if peer is not None:
+                    opts.remote_peer_id = peer.id
+                    opts.remote_peer_name = peer.name
+                    opts.remote_host = peer.host
+                    opts.remote_port = peer.port
+            alias_sel = self.query_one("#cfg-remote-alias", Select).value
+            if isinstance(alias_sel, str) and alias_sel:
+                opts.remote_alias = alias_sel
+                opts.remote_mode = next(
+                    (
+                        root["mode"]
+                        for root in self._roots
+                        if root["alias"] == alias_sel
+                    ),
+                    opts.remote_mode,
+                )
+            opts.remote_subpath = self.query_one(
+                "#remote-subpath-input", Input
+            ).value.strip()
+            if not opts.remote_peer_id or not opts.remote_host:
+                return opts, tr("请选择已配对设备，或先配对设备。")
+            if not opts.remote_alias:
+                return opts, tr("请选择远端允许根目录。")
+            try:
+                validate_alias(opts.remote_alias)
+                validate_subpath(opts.remote_subpath)
+            except UsageError as exc:
+                return opts, str(exc)
+        else:
+            if not opts.dst:
+                return opts, tr("请填写目标目录路径。")
         return opts, None
 
     def _normalized_paths(
@@ -914,6 +1483,21 @@ class ConfigScreen(WizardScreen):
         self._save_silent()
         if error is not None:
             self._set_error(error)
+            return
+        if opts.is_remote:
+            try:
+                src = validate_root(
+                    Path(os.path.abspath(os.path.expanduser(opts.src)))
+                )
+                parse_remote_target(opts.remote_uri())
+            except QfsError as exc:
+                self._set_error(str(exc))
+                return
+            opts.src = str(src)
+            self._session.phase = PHASE_PREVIEW
+            self._session.last_error = None
+            self.app.save_session(self._session)
+            self.app.switch_screen(PrepareScreen(self._session))
             return
         src_path, dst_path = self._normalized_paths(opts)
         try:
@@ -981,6 +1565,356 @@ class ConfigScreen(WizardScreen):
 
     def action_to_sessions(self) -> None:
         self.app.show_sessions()
+
+
+class PairingScreen(ModalScreen[Peer | None]):
+    BINDINGS = [Binding("escape", "cancel", "取消", show=False)]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._working = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box wide-modal"):
+            yield Static(tr("配对远端设备"), classes="wizard-title")
+            yield Label(tr("主机地址"), classes="field-label")
+            yield Input(
+                placeholder=tr("例如 192.168.1.20 或 127.0.0.1"),
+                id="pair-host",
+            )
+            with Horizontal(classes="field-row"):
+                yield Label(tr("端口"), classes="inline-label")
+                yield Input(
+                    value="7443",
+                    restrict=r"[0-9]*",
+                    id="pair-port",
+                )
+                yield Label(tr("设备名称（可选）"), classes="inline-label")
+                yield Input(
+                    placeholder=tr("留空则使用主机名"),
+                    id="pair-name",
+                )
+            yield Label(tr("一次性配对码"), classes="field-label")
+            yield Input(
+                placeholder=tr("在 agent 终端按 P 显示的一次性码"),
+                password=True,
+                id="pair-code",
+            )
+            yield Static("", id="pair-status", classes="hint", markup=False)
+            yield Label("", id="pair-error", classes="error", markup=False)
+            yield Static(
+                tr(
+                    "配对码一次性有效且短时过期；配对时会在 TLS 通道内校验双方证书。"
+                ),
+                classes="hint",
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button(tr("取消"), id="pair-cancel")
+                yield Button(
+                    tr("配对"), id="pair-start", variant="primary"
+                )
+
+    def on_mount(self) -> None:
+        self.query_one("#pair-host", Input).focus()
+
+    def _set_error(self, message: str) -> None:
+        self.query_one("#pair-error", Label).update(message)
+
+    def _set_status(self, message: str) -> None:
+        self.query_one("#pair-status", Static).update(message)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._working = busy
+        for widget_id in (
+            "#pair-host",
+            "#pair-port",
+            "#pair-name",
+            "#pair-code",
+            "#pair-start",
+            "#pair-cancel",
+        ):
+            try:
+                self.query_one(widget_id).disabled = busy
+            except Exception:
+                pass
+
+    def _start(self) -> None:
+        if self._working:
+            return
+        host = self.query_one("#pair-host", Input).value.strip()
+        port_raw = self.query_one("#pair-port", Input).value.strip()
+        name = self.query_one("#pair-name", Input).value.strip()
+        code = self.query_one("#pair-code", Input).value.strip()
+        self._set_error("")
+        if not host:
+            self._set_error(tr("请输入主机地址。"))
+            return
+        if not port_raw.isdigit() or not (1 <= int(port_raw) <= 65535):
+            self._set_error(tr("请输入有效端口（1-65535）。"))
+            return
+        if not code:
+            self._set_error(tr("请输入一次性配对码。"))
+            return
+        port = int(port_raw)
+        self._set_busy(True)
+        self._set_status(tr("正在配对…"))
+
+        def work() -> None:
+            try:
+                peer = pair_with_agent(
+                    host,
+                    port,
+                    code,
+                    client_state_dir_path=client_state_dir(),
+                    name=name or host,
+                )
+            except BaseException as exc:
+                message = str(exc) or type(exc).__name__
+                self._call_ui(self._on_failed, message)
+            else:
+                self._call_ui(self._on_success, peer)
+
+        threading.Thread(
+            target=work, name="qfs-wizard-pair", daemon=True
+        ).start()
+
+    def _call_ui(self, callback: Any, *args: Any) -> None:
+        try:
+            self.app.call_from_thread(callback, *args)
+        except Exception:
+            pass
+
+    def _on_success(self, peer: Peer) -> None:
+        self._set_busy(False)
+        self.dismiss(peer)
+
+    def _on_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self._set_status("")
+        self._set_error(tr("配对失败：{error}").format(error=message))
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._start()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "pair-start":
+            self._start()
+        elif event.button.id == "pair-cancel":
+            if not self._working:
+                self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        if not self._working:
+            self.dismiss(None)
+
+
+class RemoteBrowserScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "cancel", "取消", show=False)]
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        alias: str,
+        initial: str = "",
+    ) -> None:
+        super().__init__()
+        self._host = host
+        self._port = port
+        self._alias = alias
+        self._current = initial
+        self._entries: list[dict[str, str]] = []
+        self._busy = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box wide-modal"):
+            yield Static(
+                tr("选择远端目录 — {alias}（仅限允许根内）").format(
+                    alias=self._alias
+                ),
+                classes="wizard-title",
+            )
+            yield Static(
+                tr("当前子路径：{path}").format(
+                    path=self._current or tr("（根目录）")
+                ),
+                id="rbrowse-current",
+                classes="session-detail",
+                markup=False,
+            )
+            with Horizontal(classes="field-row"):
+                yield Input(
+                    value=self._current,
+                    placeholder=tr("输入允许根内的相对子路径后按 Enter"),
+                    id="rbrowse-path",
+                )
+                yield Button(tr("转到"), id="rbrowse-go")
+                yield Button(tr("上一级"), id="rbrowse-up")
+                yield Button(tr("根目录"), id="rbrowse-root")
+            yield VerticalScroll(id="rbrowse-box")
+            yield Label("", id="rbrowse-error", classes="error", markup=False)
+            yield Static(
+                tr("只显示当前远端目录内容；单击目录进入，不能浏览允许根之外。"),
+                classes="hint",
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button(tr("取消"), id="rbrowse-cancel")
+                yield Button(
+                    tr("选择当前目录"),
+                    id="rbrowse-select",
+                    variant="primary",
+                )
+
+    async def on_mount(self) -> None:
+        await self._load(self._current)
+
+    def _target(self, subpath: str) -> RemoteTarget:
+        return RemoteTarget(
+            host=self._host,
+            port=self._port,
+            alias=self._alias,
+            subpath=subpath,
+        )
+
+    def _fetch(self, subpath: str) -> list[dict[str, str]]:
+        with RemoteSession(self._target(subpath)) as session:
+            return remote_list_dir(session, self._target(subpath))
+
+    def _set_error(self, message: str) -> None:
+        self.query_one("#rbrowse-error", Label).update(message)
+
+    async def _load(self, subpath: str) -> None:
+        if self._busy:
+            return
+        try:
+            clean = validate_subpath(subpath.strip().strip("/"))
+        except UsageError as exc:
+            self._set_error(str(exc))
+            return
+        self._busy = True
+        self._set_error("")
+        box = self.query_one("#rbrowse-box", VerticalScroll)
+        await box.remove_children()
+        await box.mount(Static(tr("正在读取远端目录…")))
+        try:
+            entries = await asyncio.to_thread(self._fetch, clean)
+        except BaseException as exc:
+            message = str(exc) or type(exc).__name__
+            await box.remove_children()
+            await box.mount(
+                Static(
+                    tr("读取远端目录失败：{error}").format(error=message),
+                    classes="warning",
+                )
+            )
+            self._set_error(message)
+            self._busy = False
+            return
+        self._busy = False
+        self._current = clean
+        self._entries = [
+            entry
+            for entry in entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("name"), str)
+            and isinstance(entry.get("kind"), str)
+        ]
+        self.query_one("#rbrowse-current", Static).update(
+            tr("当前子路径：{path}").format(
+                path=self._current or tr("（根目录）")
+            )
+        )
+        field = self.query_one("#rbrowse-path", Input)
+        field.value = self._current
+        await box.remove_children()
+        if not self._entries:
+            await box.mount(Static(tr("此目录为空。")))
+            return
+        kind_labels = {
+            "dir": tr("目录"),
+            "file": tr("文件"),
+            "special": tr("特殊项"),
+        }
+        for index, entry in enumerate(self._entries):
+            kind = entry["kind"]
+            label = f"[{kind_labels.get(kind, kind)}] {entry['name']}"
+            await box.mount(
+                Button(label, id=f"rb-entry-{index}", classes="rbrowse-entry")
+            )
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "rbrowse-path":
+            event.stop()
+            await self._load(event.input.value)
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        button_id = event.button.id or ""
+        if button_id.startswith("rb-entry-"):
+            try:
+                index = int(button_id[len("rb-entry-") :])
+            except ValueError:
+                return
+            if index < 0 or index >= len(self._entries):
+                return
+            entry = self._entries[index]
+            if entry["kind"] != "dir":
+                self._set_error(tr("只能进入目录。"))
+                return
+            child = (
+                f"{self._current}/{entry['name']}"
+                if self._current
+                else entry["name"]
+            )
+            await self._load(child)
+            return
+        if button_id == "rbrowse-go":
+            await self._load(self.query_one("#rbrowse-path", Input).value)
+        elif button_id == "rbrowse-up":
+            if not self._current:
+                return
+            parent = self._current.rsplit("/", 1)[0] if "/" in self._current else ""
+            await self._load(parent)
+        elif button_id == "rbrowse-root":
+            await self._load("")
+        elif button_id == "rbrowse-cancel":
+            self.dismiss(None)
+        elif button_id == "rbrowse-select":
+            raw = self.query_one("#rbrowse-path", Input).value.strip().strip("/")
+            try:
+                clean = validate_subpath(raw)
+            except UsageError as exc:
+                self._set_error(str(exc))
+                return
+            if clean == self._current:
+                self.dismiss(clean)
+                return
+            self._busy = True
+            self._set_error("")
+            try:
+                entries = await asyncio.to_thread(self._fetch, clean)
+            except BaseException as exc:
+                message = str(exc) or type(exc).__name__
+                self._set_error(message)
+                self._busy = False
+                return
+            self._busy = False
+            self._current = clean
+            self._entries = [
+                entry
+                for entry in entries
+                if isinstance(entry, dict)
+                and isinstance(entry.get("name"), str)
+                and isinstance(entry.get("kind"), str)
+            ]
+            self.dismiss(clean)
+
+    def action_cancel(self) -> None:
+        if not self._busy:
+            self.dismiss(None)
 
 
 class DirectoryBrowserScreen(ModalScreen[Path | None]):
@@ -1182,15 +2116,26 @@ class PrepareScreen(WizardScreen):
             effective = session.options.effective(session.mode)
             rules = ExcludeRules(tuple(effective.excludes))
             sync_options = effective.to_sync_options(session.mode)
-            prepared = prepare_sync(
-                Path(session.options.src),
-                Path(session.options.dst),
-                rules,
-                sync_options,
-                emit=self._emit,
-                hash_progress_factory=self._progress_factory,
-                cancel_event=self._cancel_event,
-            )
+            if session.options.is_remote:
+                prepared = prepare_remote_sync(
+                    session.options.src,
+                    session.options.remote_uri(),
+                    rules,
+                    sync_options,
+                    emit=self._emit,
+                    hash_progress_factory=self._progress_factory,
+                    cancel_event=self._cancel_event,
+                )
+            else:
+                prepared = prepare_sync(
+                    Path(session.options.src),
+                    Path(session.options.dst),
+                    rules,
+                    sync_options,
+                    emit=self._emit,
+                    hash_progress_factory=self._progress_factory,
+                    cancel_event=self._cancel_event,
+                )
         except CancelledError as exc:
             self._call_ui(self._on_cancelled, str(exc))
         except BaseException as exc:
@@ -1250,7 +2195,9 @@ class PrepareScreen(WizardScreen):
         )
         view.update(table)
 
-    def _on_prepared(self, prepared: PreparedSync) -> None:
+    def _on_prepared(
+        self, prepared: PreparedSync | RemotePrepared
+    ) -> None:
         if self._done:
             return
         self._done = True
@@ -1375,7 +2322,7 @@ class PreviewScreen(WizardScreen):
     def __init__(
         self,
         session: Session,
-        prepared: PreparedSync,
+        prepared: PreparedSync | RemotePrepared,
         plan_lines: list[str],
         *,
         validation_error: str | None = None,
@@ -1704,7 +2651,7 @@ class ExecutionScreen(WizardScreen):
     def __init__(
         self,
         session: Session,
-        prepared: PreparedSync,
+        prepared: PreparedSync | RemotePrepared,
         plan_lines: list[str],
     ) -> None:
         super().__init__()
@@ -1747,11 +2694,18 @@ class ExecutionScreen(WizardScreen):
 
     def _run_worker(self) -> None:
         try:
-            result = execute_prepared(
-                self._prepared,
-                emit=self._emit,
-                transfer_observer=self._observer,
-            )
+            if isinstance(self._prepared, RemotePrepared):
+                result = execute_remote_prepared(
+                    self._prepared,
+                    emit=self._emit,
+                    transfer_observer=self._observer,
+                )
+            else:
+                result = execute_prepared(
+                    self._prepared,
+                    emit=self._emit,
+                    transfer_observer=self._observer,
+                )
         except CancelledError as exc:
             self._call_ui(self._on_cancelled, str(exc))
         except BaseException as exc:
@@ -2209,7 +3163,7 @@ class SessionListScreen(WizardScreen):
         table.clear()
         for session in self._visible:
             source = session.options.src or "—"
-            dest = session.options.dst or "—"
+            dest = session.options.destination_text() or "—"
             mode = _mode_label(session.mode)
             table.add_row(
                 session.name,
@@ -2551,11 +3505,27 @@ class WizardApp(App[WizardOutcome]):
         height: 1fr;
         margin-top: 1;
     }
-    #tree-box {
+    #tree-box, #rbrowse-box {
         height: 1fr;
         border: solid #334155;
         padding: 0 1;
         margin-top: 1;
+    }
+    #rbrowse-box Button {
+        width: 100%;
+        margin-bottom: 0;
+        height: 1;
+        border: none;
+        background: #0B1220;
+        color: #E2E8F0;
+        text-align: left;
+    }
+    #rbrowse-box Button:hover, #rbrowse-box Button:focus {
+        background: #1E293B;
+        color: #F8FAFC;
+    }
+    #remote-dst-panel, #local-dst-panel {
+        height: auto;
     }
     #hash-view {
         height: auto;
@@ -2746,10 +3716,15 @@ class WizardApp(App[WizardOutcome]):
             if session.phase not in (PHASE_PREVIEW, PHASE_TRANSFER):
                 session.phase = PHASE_CONFIG
         self.save_session(session)
+        has_target = (
+            bool(session.options.remote_peer_id and session.options.remote_alias)
+            if session.options.is_remote
+            else bool(session.options.dst)
+        )
         if (
             session.phase in (PHASE_PREVIEW, PHASE_TRANSFER)
             and session.options.src
-            and session.options.dst
+            and has_target
         ):
             self.switch_screen(PrepareScreen(session))
         else:

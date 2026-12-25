@@ -35,9 +35,13 @@ from qfs.i18n import (
     tr,
 )
 from qfs.models import Role
+from qfs.net.uri import is_remote_uri
 from qfs.output import ColorMode, Console
 from qfs.pager import show_pager
 from qfs.planner import build_plan
+from qfs.remote_sync import hash_remote, plan_remote, sync_remote
+from qfs.snapshot_cli import run_snapshot_command
+from qfs.snapshot_store import load_plan_input, snapshot_warning_messages
 from qfs.sync import emit_plan, sync_roots
 from qfs.tables import load_snapshot
 from qfs.ui import HashProgressUI
@@ -195,16 +199,43 @@ def build_parser(
         child._optionals.title = tr("选项")
         return child
 
+    def add_nested(
+        subparsers: argparse._SubParsersAction,
+        name: str,
+        *,
+        help_text: str,
+        description: str,
+    ) -> argparse.ArgumentParser:
+        child = subparsers.add_parser(
+            name,
+            help=help_text,
+            description=description,
+            color=color,
+        )
+        child.console = console
+        child._positionals.title = tr("位置参数")
+        child._optionals.title = tr("选项")
+        _add_color_option(child, top=False)
+        _add_language_option(child, top=False)
+        return child
+
     sync = add_subparser(
         "sync",
         help_text=tr("更新两端哈希表、对比并同步"),
         description=tr(
             "完整同步：两端分别建表（独立进度）→ 对比 → 实时进度仪表盘传输 → "
-            "可选镜像删除。"
+            "可选镜像删除。目标端也可以使用 qfs://HOST[:PORT]/ALIAS[/SUBPATH]；"
+            "远端目标同样支持推送写入、删除、冲突处理与断点续传。"
         ),
     )
-    sync.add_argument("src", metavar="SRC", help=tr("源目录（只读，.qfs 除外）"))
-    sync.add_argument("dst", metavar="DST", help=tr("目标目录"))
+    sync.add_argument(
+        "src", metavar="SRC", help=tr("源目录（只读，.qfs 除外；必须为本地路径）")
+    )
+    sync.add_argument(
+        "dst",
+        metavar="DST",
+        help=tr("目标目录，或 qfs://HOST[:PORT]/ALIAS[/SUBPATH]"),
+    )
     sync.add_argument(
         "--exclude",
         action="append",
@@ -255,6 +286,11 @@ def build_parser(
         metavar="N",
         help=tr("单文件失败后的自动重试次数（默认 3）"),
     )
+    sync.add_argument(
+        "--use-existing-tables",
+        action="store_true",
+        help=tr("直接复用两端已有哈希表，不扫描、不重算、不写表（与 --rehash 互斥）"),
+    )
     _add_color_option(sync, top=False)
     _add_language_option(sync, top=False)
 
@@ -263,9 +299,14 @@ def build_parser(
         help_text=tr("只更新一端的指定角色哈希表"),
         description=tr(
             "扫描一个根目录并原子写入 .qfs/hashes-src.sqlite3 或 hashes-dst.sqlite3。"
+            "根路径也可以是 qfs://HOST[:PORT]/ALIAS[/SUBPATH]，由远端 agent 本地计算。"
         ),
     )
-    hash_cmd.add_argument("root", metavar="ROOT", help=tr("目录根路径"))
+    hash_cmd.add_argument(
+        "root",
+        metavar="ROOT",
+        help=tr("目录根路径或远端 qfs:// URI"),
+    )
     hash_cmd.add_argument(
         "--role",
         required=True,
@@ -297,10 +338,16 @@ def build_parser(
         help_text=tr("只读已有哈希表并显示计划"),
         description=tr(
             "不扫描、不计算哈希、不写文件；要求两端表使用相同排除规则。"
+            "目标端也可以是 qfs://HOST[:PORT]/ALIAS[/SUBPATH]，"
+            "或使用 snapshot:REF 引用本地导入的离线快照。"
         ),
     )
-    plan_cmd.add_argument("src", metavar="SRC", help=tr("源目录"))
-    plan_cmd.add_argument("dst", metavar="DST", help=tr("目标目录"))
+    plan_cmd.add_argument("src", metavar="SRC", help=tr("源目录（本地路径）"))
+    plan_cmd.add_argument(
+        "dst",
+        metavar="DST",
+        help=tr("目标目录，或 qfs://HOST[:PORT]/ALIAS[/SUBPATH]"),
+    )
     plan_cmd.add_argument(
         "--delete", action="store_true", help=tr("在计划中包含多余项删除")
     )
@@ -311,6 +358,247 @@ def build_parser(
     )
     _add_color_option(plan_cmd, top=False)
     _add_language_option(plan_cmd, top=False)
+
+    agent_cmd = add_subparser(
+        "agent",
+        help_text=tr("启动前台远端代理或管理其配置、根目录与信任"),
+        description=tr(
+            "无子命令时前台启动远端代理；也支持 config/root/peer 子命令管理持久配置。"
+        ),
+    )
+    agent_cmd.add_argument(
+        "--listen",
+        metavar="HOST:PORT",
+        default=None,
+        help=tr("临时覆盖监听地址"),
+    )
+    agent_cmd.add_argument(
+        "--root",
+        action="append",
+        default=[],
+        metavar="ALIAS=PATH:MODE",
+        help=tr("临时覆盖允许根（可重复）：别名=路径:ro|rw|full"),
+    )
+    _add_color_option(agent_cmd, top=False)
+    _add_language_option(agent_cmd, top=False)
+    agent_sub = agent_cmd.add_subparsers(
+        dest="agent_command", metavar=tr("子命令")
+    )
+    agent_config = add_nested(
+        agent_sub,
+        "config",
+        help_text=tr("查看或修改代理监听配置"),
+        description=tr("管理代理持久配置。"),
+    )
+    agent_config_sub = agent_config.add_subparsers(
+        dest="agent_config_command", required=True, metavar=tr("子命令")
+    )
+    config_show = add_nested(
+        agent_config_sub,
+        "show",
+        help_text=tr("显示代理监听地址与允许根"),
+        description=tr("显示当前持久配置（不显示设备私钥）。"),
+    )
+    _ = config_show
+    config_set_listen = add_nested(
+        agent_config_sub,
+        "set-listen",
+        help_text=tr("设置代理监听地址"),
+        description=tr("保存新的 HOST:PORT 监听地址。"),
+    )
+    config_set_listen.add_argument(
+        "address", metavar="HOST:PORT", help=tr("新的监听地址")
+    )
+    agent_root = add_nested(
+        agent_sub,
+        "root",
+        help_text=tr("管理允许的根目录与权限"),
+        description=tr("添加、列出、调整或移除允许的根目录。"),
+    )
+    agent_root_sub = agent_root.add_subparsers(
+        dest="agent_root_command", required=True, metavar=tr("子命令")
+    )
+    root_add = add_nested(
+        agent_root_sub,
+        "add",
+        help_text=tr("添加允许根目录"),
+        description=tr("登记一个真实目录及其访问权限（ro、rw 或 full）。"),
+    )
+    root_add.add_argument("alias", metavar="ALIAS", help=tr("根别名"))
+    root_add.add_argument("path", metavar="PATH", help=tr("本地目录路径"))
+    root_add.add_argument(
+        "--mode",
+        required=True,
+        choices=("ro", "rw", "full"),
+        help=tr("根访问权限：ro、rw 或 full"),
+    )
+    root_list = add_nested(
+        agent_root_sub,
+        "list",
+        help_text=tr("列出允许根目录"),
+        description=tr("列出所有允许根目录、权限与路径。"),
+    )
+    _ = root_list
+    root_set_mode = add_nested(
+        agent_root_sub,
+        "set-mode",
+        help_text=tr("调整允许根权限"),
+        description=tr("修改某个允许根的访问权限。"),
+    )
+    root_set_mode.add_argument("alias", metavar="ALIAS", help=tr("根别名"))
+    root_set_mode.add_argument(
+        "mode", choices=("ro", "rw", "full"), help=tr("新的根权限")
+    )
+    root_remove = add_nested(
+        agent_root_sub,
+        "remove",
+        help_text=tr("移除允许根目录"),
+        description=tr("从配置中移除某个根别名。"),
+    )
+    root_remove.add_argument("alias", metavar="ALIAS", help=tr("根别名"))
+    agent_peer = add_nested(
+        agent_sub,
+        "peer",
+        help_text=tr("管理受信任的客户端"),
+        description=tr("列出或撤销已配对的客户端设备。"),
+    )
+    agent_peer_sub = agent_peer.add_subparsers(
+        dest="agent_peer_command", required=True, metavar=tr("子命令")
+    )
+    agent_peer_list = add_nested(
+        agent_peer_sub,
+        "list",
+        help_text=tr("列出受信任的客户端"),
+        description=tr("列出已配对的客户端设备指纹与配对时间。"),
+    )
+    _ = agent_peer_list
+    agent_peer_revoke = add_nested(
+        agent_peer_sub,
+        "revoke",
+        help_text=tr("撤销客户端信任"),
+        description=tr("撤销某个客户端设备的长期信任。"),
+    )
+    agent_peer_revoke.add_argument(
+        "selector", metavar="ID", help=tr("客户端设备指纹或唯一前缀")
+    )
+
+    pair_cmd = add_subparser(
+        "pair",
+        help_text=tr("与远端代理完成一次性配对"),
+        description=tr(
+            "使用一次性配对码与远端代理交换并固定 Ed25519 设备证书。"
+        ),
+    )
+    pair_cmd.add_argument(
+        "uri",
+        metavar="URI",
+        help=tr("远端地址，例如 qfs://HOST[:PORT]"),
+    )
+    pair_cmd.add_argument(
+        "--name",
+        default=None,
+        metavar="NAME",
+        help=tr("本次配对的设备显示名称"),
+    )
+    _add_color_option(pair_cmd, top=False)
+    _add_language_option(pair_cmd, top=False)
+
+    peer_cmd = add_subparser(
+        "peer",
+        help_text=tr("管理本机已配对的远端设备"),
+        description=tr("列出或移除已保存的远端设备信任。"),
+    )
+    peer_sub = peer_cmd.add_subparsers(
+        dest="peer_command", required=True, metavar=tr("子命令")
+    )
+    peer_list = add_nested(
+        peer_sub,
+        "list",
+        help_text=tr("列出已配对设备"),
+        description=tr("列出本机已配对的远端设备。"),
+    )
+    _ = peer_list
+    peer_remove = add_nested(
+        peer_sub,
+        "remove",
+        help_text=tr("移除已配对设备"),
+        description=tr("移除某个已配对设备的本地信任记录。"),
+    )
+    peer_remove.add_argument(
+        "selector", metavar="SELECTOR", help=tr("设备标识前缀或名称")
+    )
+
+    snapshot_cmd = add_subparser(
+        "snapshot",
+        help_text=tr("导出、导入或管理离线签名快照"),
+        description=tr(
+            "导出由本机设备密钥签名的 .qfsnap，或验签导入到本地导入区；"
+            "导入快照不覆盖角色 SQLite 表，可用于离线只读规划。"
+        ),
+    )
+    _add_color_option(snapshot_cmd, top=False)
+    _add_language_option(snapshot_cmd, top=False)
+    snapshot_sub = snapshot_cmd.add_subparsers(
+        dest="snapshot_command", required=True, metavar=tr("子命令")
+    )
+    snapshot_export = add_nested(
+        snapshot_sub,
+        "export",
+        help_text=tr("导出签名离线快照"),
+        description=tr(
+            "读取本机已有角色哈希表，写入由本机设备密钥签名的 .qfsnap 文件。"
+        ),
+    )
+    snapshot_export.add_argument(
+        "root", metavar="ROOT", help=tr("包含角色哈希表的本地根目录")
+    )
+    snapshot_export.add_argument(
+        "--role",
+        required=True,
+        choices=("src", "dst"),
+        help=tr("哈希表角色：src 或 dst"),
+    )
+    snapshot_export.add_argument(
+        "--output",
+        required=True,
+        metavar="FILE",
+        help=tr("输出 .qfsnap 文件路径"),
+    )
+    snapshot_export.add_argument(
+        "--valid-for-hours",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help=tr("可选：设置快照有效小时数（到期仅提示，不阻止使用）"),
+    )
+    snapshot_import = add_nested(
+        snapshot_sub,
+        "import",
+        help_text=tr("验签并导入离线快照"),
+        description=tr(
+            "验证 .qfsnap 的 Ed25519 签名与快照完整性，并存入本地导入区。"
+        ),
+    )
+    snapshot_import.add_argument(
+        "file", metavar="FILE", help=tr("已导出的 .qfsnap 文件路径")
+    )
+    add_nested(
+        snapshot_sub,
+        "list",
+        help_text=tr("列出导入区的离线快照"),
+        description=tr("列出本地导入区内的快照引用、角色、签名设备与过期信息。"),
+    )
+    snapshot_remove = add_nested(
+        snapshot_sub,
+        "remove",
+        help_text=tr("移除导入的离线快照"),
+        description=tr("从本地导入区移除指定引用并删除其快照文件。"),
+    )
+    snapshot_remove.add_argument(
+        "ref",
+        metavar="REF",
+        help=tr("导入快照引用（如 snap-xxxxxxxxxxxxxxxx）"),
+    )
 
     wizard_cmd = add_subparser(
         "wizard",
@@ -386,9 +674,18 @@ def _resolve_initial_language(requested: str | None) -> str | None:
 
 
 def _command_hash(args: argparse.Namespace, console: Console) -> int:
-    root = validate_root(args.root)
     rules = ExcludeRules(tuple(args.exclude))
     role = Role(args.role)
+    if is_remote_uri(args.root):
+        return hash_remote(
+            args.root,
+            role,
+            rules,
+            rehash=args.rehash,
+            jobs=args.jobs,
+            console=console,
+        )
+    root = validate_root(args.root)
     with locked_roots([root]):
         console.message(
             tr("正在建立 {role} 哈希表：{root}").format(
@@ -426,23 +723,54 @@ def _command_hash(args: argparse.Namespace, console: Console) -> int:
 
 
 def _command_plan(args: argparse.Namespace, console: Console) -> int:
-    src = validate_root(args.src)
-    dst = validate_root(args.dst)
-    ensure_roots_distinct(src, dst)
-    src_snapshot = load_snapshot(
-        src,
-        Role.SRC,
-        hint=tr("请先运行：qfs hash {root} --role {role}").format(
-            root=src, role=Role.SRC.value
-        ),
-    )
-    dst_snapshot = load_snapshot(
-        dst,
-        Role.DST,
-        hint=tr("请先运行：qfs hash {root} --role {role}").format(
-            root=dst, role=Role.DST.value
-        ),
-    )
+    if is_remote_uri(args.src):
+        raise UsageError(tr("目前仅目标端支持远端 URI。"))
+    if is_remote_uri(args.dst):
+        return plan_remote(
+            args.src,
+            args.dst,
+            delete=args.delete,
+            no_pager=args.no_pager,
+            console=console,
+        )
+    src_loaded = load_plan_input(args.src, Role.SRC)
+    dst_loaded = load_plan_input(args.dst, Role.DST)
+    warning_lines: list[str] = []
+    if src_loaded is not None:
+        src_snapshot, _signed, src_record = src_loaded
+        warning_lines.extend(snapshot_warning_messages(src_record))
+    else:
+        src = validate_root(args.src)
+        src_snapshot = load_snapshot(
+            src,
+            Role.SRC,
+            hint=tr("请先运行：qfs hash {root} --role {role}").format(
+                root=src, role=Role.SRC.value
+            ),
+        )
+    if dst_loaded is not None:
+        dst_snapshot, _signed, dst_record = dst_loaded
+        warning_lines.extend(snapshot_warning_messages(dst_record))
+    else:
+        dst = validate_root(args.dst)
+        if src_loaded is None:
+            ensure_roots_distinct(src, dst)
+        dst_snapshot = load_snapshot(
+            dst,
+            Role.DST,
+            hint=tr("请先运行：qfs hash {root} --role {role}").format(
+                root=dst, role=Role.DST.value
+            ),
+        )
+    if src_loaded is not None or dst_loaded is not None:
+        for warning in warning_lines:
+            console.message(warning)
+        console.message(
+            tr(
+                "提示：使用导入快照进行离线规划；结果仅基于快照元数据，"
+                "真正执行仍需连接目标端并核对基线。"
+            )
+        )
     plan = build_plan(src_snapshot, dst_snapshot, delete=args.delete)
     lines: list[str] = []
     emit_plan(lines.append, plan, delete=args.delete, obstacles=[])
@@ -472,7 +800,37 @@ def _command_sync(args: argparse.Namespace, console: Console) -> int:
         raise UsageError(tr("--force 只能与 --delete 一起使用。"))
     if args.no_quarantine and not (args.delete and args.force):
         raise UsageError(tr("--no-quarantine 需要与 --delete --force 一起使用。"))
+    if args.rehash and args.use_existing_tables:
+        raise UsageError(tr("--use-existing-tables 与 --rehash 不能同时使用。"))
     rules = ExcludeRules(tuple(args.exclude))
+    if is_remote_uri(args.dst):
+        confirm = None
+        if not args.yes and not args.dry_run and console.is_in_tty():
+
+            def confirm(message: str) -> bool:
+                return _ask_confirmation(console, message)
+
+        return sync_remote(
+            args.src,
+            args.dst,
+            rules,
+            delete=args.delete,
+            force=args.force,
+            no_quarantine=args.no_quarantine,
+            dry_run=args.dry_run,
+            yes=args.yes,
+            rehash=args.rehash,
+            use_existing_tables=args.use_existing_tables,
+            jobs=args.jobs,
+            retries=args.retries,
+            resume=not args.no_resume,
+            confirm=confirm,
+            console=console,
+        )
+    if args.use_existing_tables:
+        raise UsageError(
+            tr("--use-existing-tables 目前仅支持远端目标。")
+        )
     confirm = None
     if not args.yes and console.is_in_tty():
 
@@ -497,6 +855,24 @@ def _command_sync(args: argparse.Namespace, console: Console) -> int:
         console=console,
     )
     return result.exit_code
+
+
+def _command_agent(args: argparse.Namespace, console: Console) -> int:
+    from qfs.agent_cli import run_agent_command
+
+    return run_agent_command(args, console)
+
+
+def _command_pair(args: argparse.Namespace, console: Console) -> int:
+    from qfs.agent_cli import run_pair_command
+
+    return run_pair_command(args, console)
+
+
+def _command_peer(args: argparse.Namespace, console: Console) -> int:
+    from qfs.agent_cli import run_peer_command
+
+    return run_peer_command(args, console)
 
 
 def _command_wizard(args: argparse.Namespace, console: Console) -> int:
@@ -562,8 +938,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_hash(args, console)
         if args.command == "plan":
             return _command_plan(args, console)
+        if args.command == "agent":
+            return _command_agent(args, console)
+        if args.command == "pair":
+            return _command_pair(args, console)
+        if args.command == "peer":
+            return _command_peer(args, console)
         if args.command == "wizard":
             return _command_wizard(args, console)
+        if args.command == "snapshot":
+            return run_snapshot_command(args, console)
         raise UsageError(tr("未知命令：{command}").format(command=args.command))
     except QfsError as exc:
         console.error(tr("错误：{message}").format(message=exc))

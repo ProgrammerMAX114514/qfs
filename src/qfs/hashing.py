@@ -37,6 +37,7 @@ from qfs.fs import (
     scan_tree,
 )
 from qfs.models import Entry, EntryKind, HashSnapshot, JobOutcome, Role
+from qfs.pathprofiles import default_profile_name
 from qfs.tables import (
     load_snapshot,
     table_exists,
@@ -297,6 +298,7 @@ def hash_root(
         rules_sha256=rules.digest,
         created_ns=created_ns,
         entries=entries,
+        profile=default_profile_name(),
     )
     return HashBuildResult(
         snapshot=snapshot,
