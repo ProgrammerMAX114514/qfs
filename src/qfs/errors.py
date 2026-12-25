@@ -62,6 +62,10 @@ class ProtocolError(RemoteError):
     """A framed protocol message was malformed or unsupported."""
 
 
+class SnapshotError(QfsError):
+    """Offline snapshot signing, verification, or storage failed."""
+
+
 class ScanError(QfsError):
     """A scan or hash pass could not produce a complete snapshot."""
 

@@ -112,9 +112,12 @@ def ensure_private_dir(path: Path) -> Path:
 def write_private_file(path: Path, data: bytes) -> None:
     ensure_private_dir(path.parent)
     tmp = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
     fd = os.open(
         tmp,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+        flags,
         0o600,
     )
     try:

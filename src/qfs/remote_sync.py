@@ -54,6 +54,7 @@ from qfs.planner import (
     plan_fingerprint,
 )
 from qfs.portable import from_hash_snapshot
+from qfs.snapshot_store import load_plan_input, snapshot_warning_messages
 from qfs.sync import (
     SyncOptions,
     SyncResult,
@@ -132,14 +133,26 @@ def plan_remote(
 ) -> int:
     if is_remote_uri(src_arg):
         raise UsageError(tr("目前仅目标端支持远端 URI。"))
-    src = validate_root(src_arg)
-    src_snapshot = load_snapshot(
-        src,
-        Role.SRC,
-        hint=tr("请先运行：qfs hash {root} --role {role}").format(
-            root=src, role=Role.SRC.value
-        ),
-    )
+    src_loaded = load_plan_input(src_arg, Role.SRC)
+    prefix_lines: list[str] = []
+    if src_loaded is not None:
+        src_snapshot, _signed, src_record = src_loaded
+        prefix_lines.extend(snapshot_warning_messages(src_record))
+        prefix_lines.append(
+            tr(
+                "提示：使用导入快照进行离线规划；结果仅基于快照元数据，"
+                "真正执行仍需连接目标端并核对基线。"
+            )
+        )
+    else:
+        src = validate_root(src_arg)
+        src_snapshot = load_snapshot(
+            src,
+            Role.SRC,
+            hint=tr("请先运行：qfs hash {root} --role {role}").format(
+                root=src, role=Role.SRC.value
+            ),
+        )
     target = parse_remote_target(dst_uri)
     with RemoteSession(target) as session:
         remote_check_permission(session, target.alias, RootMode.RO)
@@ -151,10 +164,11 @@ def plan_remote(
         delete=delete,
         target_profile=profile,
     )
-    lines: list[str] = []
-    emit_plan(lines.append, plan, delete=delete, obstacles=[])
+    plan_lines: list[str] = []
+    emit_plan(plan_lines.append, plan, delete=delete, obstacles=[])
     if plan.conflicts:
-        lines.append(tr("存在路径类型冲突；完整同步会在写入前中止。"))
+        plan_lines.append(tr("存在路径类型冲突；完整同步会在写入前中止。"))
+    lines = prefix_lines + plan_lines
     if no_pager:
         for line in lines:
             console.message(line)

@@ -40,6 +40,8 @@ from qfs.output import ColorMode, Console
 from qfs.pager import show_pager
 from qfs.planner import build_plan
 from qfs.remote_sync import hash_remote, plan_remote, sync_remote
+from qfs.snapshot_cli import run_snapshot_command
+from qfs.snapshot_store import load_plan_input, snapshot_warning_messages
 from qfs.sync import emit_plan, sync_roots
 from qfs.tables import load_snapshot
 from qfs.ui import HashProgressUI
@@ -336,7 +338,8 @@ def build_parser(
         help_text=tr("只读已有哈希表并显示计划"),
         description=tr(
             "不扫描、不计算哈希、不写文件；要求两端表使用相同排除规则。"
-            "目标端也可以是 qfs://HOST[:PORT]/ALIAS[/SUBPATH]。"
+            "目标端也可以是 qfs://HOST[:PORT]/ALIAS[/SUBPATH]，"
+            "或使用 snapshot:REF 引用本地导入的离线快照。"
         ),
     )
     plan_cmd.add_argument("src", metavar="SRC", help=tr("源目录（本地路径）"))
@@ -525,6 +528,78 @@ def build_parser(
         "selector", metavar="SELECTOR", help=tr("设备标识前缀或名称")
     )
 
+    snapshot_cmd = add_subparser(
+        "snapshot",
+        help_text=tr("导出、导入或管理离线签名快照"),
+        description=tr(
+            "导出由本机设备密钥签名的 .qfsnap，或验签导入到本地导入区；"
+            "导入快照不覆盖角色 SQLite 表，可用于离线只读规划。"
+        ),
+    )
+    _add_color_option(snapshot_cmd, top=False)
+    _add_language_option(snapshot_cmd, top=False)
+    snapshot_sub = snapshot_cmd.add_subparsers(
+        dest="snapshot_command", required=True, metavar=tr("子命令")
+    )
+    snapshot_export = add_nested(
+        snapshot_sub,
+        "export",
+        help_text=tr("导出签名离线快照"),
+        description=tr(
+            "读取本机已有角色哈希表，写入由本机设备密钥签名的 .qfsnap 文件。"
+        ),
+    )
+    snapshot_export.add_argument(
+        "root", metavar="ROOT", help=tr("包含角色哈希表的本地根目录")
+    )
+    snapshot_export.add_argument(
+        "--role",
+        required=True,
+        choices=("src", "dst"),
+        help=tr("哈希表角色：src 或 dst"),
+    )
+    snapshot_export.add_argument(
+        "--output",
+        required=True,
+        metavar="FILE",
+        help=tr("输出 .qfsnap 文件路径"),
+    )
+    snapshot_export.add_argument(
+        "--valid-for-hours",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help=tr("可选：设置快照有效小时数（到期仅提示，不阻止使用）"),
+    )
+    snapshot_import = add_nested(
+        snapshot_sub,
+        "import",
+        help_text=tr("验签并导入离线快照"),
+        description=tr(
+            "验证 .qfsnap 的 Ed25519 签名与快照完整性，并存入本地导入区。"
+        ),
+    )
+    snapshot_import.add_argument(
+        "file", metavar="FILE", help=tr("已导出的 .qfsnap 文件路径")
+    )
+    add_nested(
+        snapshot_sub,
+        "list",
+        help_text=tr("列出导入区的离线快照"),
+        description=tr("列出本地导入区内的快照引用、角色、签名设备与过期信息。"),
+    )
+    snapshot_remove = add_nested(
+        snapshot_sub,
+        "remove",
+        help_text=tr("移除导入的离线快照"),
+        description=tr("从本地导入区移除指定引用并删除其快照文件。"),
+    )
+    snapshot_remove.add_argument(
+        "ref",
+        metavar="REF",
+        help=tr("导入快照引用（如 snap-xxxxxxxxxxxxxxxx）"),
+    )
+
     wizard_cmd = add_subparser(
         "wizard",
         help_text=tr("交互式向导模式，逐步完成同步"),
@@ -658,23 +733,44 @@ def _command_plan(args: argparse.Namespace, console: Console) -> int:
             no_pager=args.no_pager,
             console=console,
         )
-    src = validate_root(args.src)
-    dst = validate_root(args.dst)
-    ensure_roots_distinct(src, dst)
-    src_snapshot = load_snapshot(
-        src,
-        Role.SRC,
-        hint=tr("请先运行：qfs hash {root} --role {role}").format(
-            root=src, role=Role.SRC.value
-        ),
-    )
-    dst_snapshot = load_snapshot(
-        dst,
-        Role.DST,
-        hint=tr("请先运行：qfs hash {root} --role {role}").format(
-            root=dst, role=Role.DST.value
-        ),
-    )
+    src_loaded = load_plan_input(args.src, Role.SRC)
+    dst_loaded = load_plan_input(args.dst, Role.DST)
+    warning_lines: list[str] = []
+    if src_loaded is not None:
+        src_snapshot, _signed, src_record = src_loaded
+        warning_lines.extend(snapshot_warning_messages(src_record))
+    else:
+        src = validate_root(args.src)
+        src_snapshot = load_snapshot(
+            src,
+            Role.SRC,
+            hint=tr("请先运行：qfs hash {root} --role {role}").format(
+                root=src, role=Role.SRC.value
+            ),
+        )
+    if dst_loaded is not None:
+        dst_snapshot, _signed, dst_record = dst_loaded
+        warning_lines.extend(snapshot_warning_messages(dst_record))
+    else:
+        dst = validate_root(args.dst)
+        if src_loaded is None:
+            ensure_roots_distinct(src, dst)
+        dst_snapshot = load_snapshot(
+            dst,
+            Role.DST,
+            hint=tr("请先运行：qfs hash {root} --role {role}").format(
+                root=dst, role=Role.DST.value
+            ),
+        )
+    if src_loaded is not None or dst_loaded is not None:
+        for warning in warning_lines:
+            console.message(warning)
+        console.message(
+            tr(
+                "提示：使用导入快照进行离线规划；结果仅基于快照元数据，"
+                "真正执行仍需连接目标端并核对基线。"
+            )
+        )
     plan = build_plan(src_snapshot, dst_snapshot, delete=args.delete)
     lines: list[str] = []
     emit_plan(lines.append, plan, delete=args.delete, obstacles=[])
@@ -850,6 +946,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_peer(args, console)
         if args.command == "wizard":
             return _command_wizard(args, console)
+        if args.command == "snapshot":
+            return run_snapshot_command(args, console)
         raise UsageError(tr("未知命令：{command}").format(command=args.command))
     except QfsError as exc:
         console.error(tr("错误：{message}").format(message=exc))
