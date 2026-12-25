@@ -843,7 +843,42 @@ def prepare_sync_locked(
     src_snapshot = src_build.snapshot
     dst_snapshot = dst_build.snapshot
     emit(tr("[3/4] 对比哈希表……"))
-    plan = build_plan(src_snapshot, dst_snapshot, delete=options.delete)
+    plan, obstacles, validation_error = finalize_plan(
+        dst,
+        rules,
+        src_build.snapshot,
+        dst_build.snapshot,
+        options,
+    )
+    return PreparedSync(
+        src=src,
+        dst=dst,
+        rules=rules,
+        options=options,
+        src_build=src_build,
+        dst_build=dst_build,
+        plan=plan,
+        obstacles=obstacles,
+        validation_error=validation_error,
+    )
+
+
+def finalize_plan(
+    dst: Path,
+    rules: ExcludeRules,
+    src_snapshot: HashSnapshot,
+    dst_snapshot: HashSnapshot,
+    options: SyncOptions,
+    *,
+    target_profile: object | None = None,
+) -> tuple[SyncPlan, list[Conflict], str | None]:
+    """Build the plan and resolve obstacle handling for both local and remote runs."""
+    plan = build_plan(
+        src_snapshot,
+        dst_snapshot,
+        delete=options.delete,
+        target_profile=target_profile,  # type: ignore[arg-type]
+    )
     obstacles: list[Conflict] = []
     validation_error: str | None = None
     if plan.conflicts:
@@ -890,17 +925,7 @@ def prepare_sync_locked(
                 )
                 planned_transfer_keys.add(conflict.path_key)
             plan.transfers.sort(key=lambda item: item.entry.rel_path)
-    return PreparedSync(
-        src=src,
-        dst=dst,
-        rules=rules,
-        options=options,
-        src_build=src_build,
-        dst_build=dst_build,
-        plan=plan,
-        obstacles=obstacles,
-        validation_error=validation_error,
-    )
+    return plan, obstacles, validation_error
 
 
 def prepare_sync(

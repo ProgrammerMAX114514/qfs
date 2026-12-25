@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from qfs.errors import PlanError
 from qfs.i18n import tr
 from qfs.models import (
@@ -201,6 +204,39 @@ def obstacle_covers(conflict: Conflict) -> str:
 
 def deletion_inside_obstacle(key: str, obstacle_key: str) -> bool:
     return key == obstacle_key or key.startswith(obstacle_key + "/")
+
+
+def plan_fingerprint(plan: SyncPlan, obstacles: list[Conflict]) -> str:
+    """Return a stable digest binding a client plan to the agent's plan."""
+    payload = {
+        "transfers": [
+            [
+                item.target_rel_path or item.entry.rel_path,
+                item.entry.digest.hex() if item.entry.digest is not None else "",
+                int(item.entry.size or 0),
+                bool(item.overwrite),
+            ]
+            for item in plan.transfers
+        ],
+        "mkdirs": [entry.rel_path for entry in plan.mkdirs],
+        "deletions": [
+            [entry.rel_path, entry.kind.value] for entry in plan.deletions
+        ],
+        "obstacles": [
+            [
+                conflict.rel_path,
+                conflict.path_key,
+                conflict.src_kind.value,
+                conflict.dst_kind.value,
+            ]
+            for conflict in obstacles
+        ],
+        "noop_files": int(plan.noop_files),
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def format_conflict(conflict: Conflict) -> str:
