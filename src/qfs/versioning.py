@@ -217,7 +217,8 @@ def short_git_commit(repo_root: Path) -> str | None:
             cwd=str(repo_root),
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3.0,
         )
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -241,7 +242,8 @@ def git_worktree_dirty(repo_root: Path) -> bool:
             cwd=str(repo_root),
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3.0,
         )
     except (OSError, subprocess.SubprocessError, ValueError):
