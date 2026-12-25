@@ -1,0 +1,615 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Device identities, private state directories, and trust stores."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from qfs.errors import RemoteError, UsageError
+from qfs.i18n import tr
+
+_IDENTITY_DIR = "identity"
+
+
+def _default_state_root(env_name: str, leaf: str) -> Path:
+    override = os.environ.get(env_name)
+    if override:
+        return Path(os.path.abspath(os.path.expanduser(override)))
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Local"
+        return root / "qfs" / leaf
+    xdg = os.environ.get("XDG_STATE_HOME")
+    root = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return root / "qfs" / leaf
+
+
+def agent_state_dir() -> Path:
+    return _default_state_root("QFS_AGENT_STATE_DIR", "agent")
+
+
+def client_state_dir() -> Path:
+    return _default_state_root("QFS_CLIENT_STATE_DIR", "client")
+
+
+def _restrict_windows(path: Path, *, directory: bool) -> None:
+    user = os.environ.get("USERNAME") or ""
+    if not user:
+        return
+    grant = f"{user}:(OI)(CI)F" if directory else f"{user}:F"
+    try:
+        subprocess.run(
+            [
+                "icacls",
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                grant,
+            ],
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def restrict_private(path: Path, *, directory: bool) -> None:
+    try:
+        os.chmod(path, 0o700 if directory else 0o600)
+    except OSError:
+        pass
+    if os.name == "nt":
+        _restrict_windows(path, directory=directory)
+
+
+def ensure_private_dir(path: Path) -> Path:
+    raw = Path(os.path.abspath(path))
+    if raw.exists() or os.path.lexists(raw):
+        if raw.is_symlink() or not raw.is_dir():
+            raise RemoteError(
+                tr("状态目录不是真实目录：{path}").format(path=raw)
+            )
+        restrict_private(raw, directory=True)
+        return raw
+    try:
+        raw.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RemoteError(
+            tr("无法创建状态目录：{error}").format(error=exc)
+        ) from exc
+    restrict_private(raw, directory=True)
+    return raw
+
+
+def write_private_file(path: Path, data: bytes) -> None:
+    ensure_private_dir(path.parent)
+    tmp = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(
+        tmp,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+        0o600,
+    )
+    try:
+        view = memoryview(data)
+        offset = 0
+        while offset < len(view):
+            written = os.write(fd, view[offset:])
+            if written <= 0:
+                raise OSError("write did not progress")
+            offset += written
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
+    os.replace(tmp, path)
+    restrict_private(path, directory=False)
+
+
+def read_private_file(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise RemoteError(
+            tr("无法读取状态文件：{error}").format(error=exc)
+        ) from exc
+
+
+def read_private_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    if not path.exists():
+        return default
+    try:
+        value = json.loads(read_private_file(path).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise RemoteError(
+            tr("状态文件格式无效：{path}").format(path=path)
+        ) from exc
+    if not isinstance(value, dict):
+        raise RemoteError(
+            tr("状态文件格式无效：{path}").format(path=path)
+        )
+    return value
+
+
+def write_private_json(path: Path, value: dict[str, Any]) -> None:
+    payload = json.dumps(
+        value, ensure_ascii=False, indent=2, sort_keys=True
+    ).encode("utf-8")
+    write_private_file(path, payload + b"\n")
+
+
+def _now_utc() -> _dt.datetime:
+    return _dt.datetime.now(_dt.timezone.utc)
+
+
+def iso_now() -> str:
+    return _now_utc().isoformat(timespec="seconds")
+
+
+def certificate_der(cert: x509.Certificate) -> bytes:
+    return cert.public_bytes(serialization.Encoding.DER)
+
+
+def certificate_fingerprint(der: bytes) -> str:
+    return hashlib.sha256(der).hexdigest()
+
+
+def cert_pem_to_der(pem: bytes) -> bytes:
+    cert = x509.load_pem_x509_certificate(pem)
+    return certificate_der(cert)
+
+
+def cert_pem_fingerprint(pem: bytes) -> str:
+    return certificate_fingerprint(cert_pem_to_der(pem))
+
+
+def validate_device_certificate(cert: x509.Certificate) -> None:
+    if not isinstance(cert.public_key(), ed25519.Ed25519PublicKey):
+        raise RemoteError(tr("设备证书必须使用 Ed25519 公钥。"))
+    now = _now_utc()
+    try:
+        not_before = cert.not_valid_before_utc
+        not_after = cert.not_valid_after_utc
+    except AttributeError:  # pragma: no cover - older cryptography fallback
+        not_before = cert.not_valid_before.replace(tzinfo=_dt.timezone.utc)
+        not_after = cert.not_valid_after.replace(tzinfo=_dt.timezone.utc)
+    if now < not_before or now > not_after:
+        raise RemoteError(tr("设备证书不在有效期内。"))
+    try:
+        cert.verify_directly_issued_by(cert)
+    except Exception as exc:
+        raise RemoteError(tr("设备证书自签名校验失败。")) from exc
+
+
+def _load_cert_and_key(
+    cert_pem: bytes, key_pem: bytes
+) -> tuple[x509.Certificate, ed25519.Ed25519PrivateKey]:
+    try:
+        cert = x509.load_pem_x509_certificate(cert_pem)
+        key = serialization.load_pem_private_key(key_pem, password=None)
+    except (ValueError, TypeError) as exc:
+        raise RemoteError(tr("设备身份文件格式无效。")) from exc
+    if not isinstance(key, ed25519.Ed25519PrivateKey):
+        raise RemoteError(tr("设备私钥必须使用 Ed25519。"))
+    validate_device_certificate(cert)
+    cert_public = cert.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    key_public = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    if cert_public != key_public:
+        raise RemoteError(tr("设备证书与私钥不匹配。"))
+    return cert, key
+
+
+def _generate_identity_material() -> tuple[bytes, bytes]:
+    key = ed25519.Ed25519PrivateKey.generate()
+    public_raw = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    short_fp = hashlib.sha256(public_raw).hexdigest()[:16]
+    subject = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, f"qfs-device-{short_fp}")]
+    )
+    now = _now_utc()
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - _dt.timedelta(days=1))
+        .not_valid_after(now + _dt.timedelta(days=3650))
+        .add_extension(
+            x509.BasicConstraints(ca=True, path_length=0), critical=True
+        )
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage(
+                [
+                    ExtendedKeyUsageOID.SERVER_AUTH,
+                    ExtendedKeyUsageOID.CLIENT_AUTH,
+                ]
+            ),
+            critical=False,
+        )
+        .sign(key, None)
+    )
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return cert_pem, key_pem
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceIdentity:
+    device_id: str
+    cert_pem: bytes
+    cert_path: Path
+    key_path: Path
+    certificate: x509.Certificate
+
+    @property
+    def short_id(self) -> str:
+        return self.device_id[:16]
+
+
+def _identity_paths(state_dir: Path) -> tuple[Path, Path, Path]:
+    base = ensure_private_dir(state_dir) / _IDENTITY_DIR
+    return base, base / "cert.pem", base / "key.pem"
+
+
+def _build_identity(
+    state_dir: Path, cert_pem: bytes, key_pem: bytes, cert_path: Path, key_path: Path
+) -> DeviceIdentity:
+    cert, _key = _load_cert_and_key(cert_pem, key_pem)
+    device_id = certificate_fingerprint(certificate_der(cert))
+    return DeviceIdentity(
+        device_id=device_id,
+        cert_pem=cert_pem,
+        cert_path=cert_path,
+        key_path=key_path,
+        certificate=cert,
+    )
+
+
+def load_identity(state_dir: Path) -> DeviceIdentity:
+    _base, cert_path, key_path = _identity_paths(state_dir)
+    if not cert_path.exists() or not key_path.exists():
+        raise RemoteError(tr("缺少设备身份，请先初始化或完成配对。"))
+    return _build_identity(
+        state_dir,
+        read_private_file(cert_path),
+        read_private_file(key_path),
+        cert_path,
+        key_path,
+    )
+
+
+def load_or_create_identity(state_dir: Path) -> DeviceIdentity:
+    _base, cert_path, key_path = _identity_paths(state_dir)
+    cert_exists = cert_path.exists()
+    key_exists = key_path.exists()
+    if cert_exists != key_exists:
+        raise RemoteError(
+            tr("设备身份文件不完整：证书或私钥缺失。")
+        )
+    if not cert_exists:
+        cert_pem, key_pem = _generate_identity_material()
+        write_private_file(cert_path, cert_pem)
+        write_private_file(key_path, key_pem)
+    else:
+        cert_pem = read_private_file(cert_path)
+        key_pem = read_private_file(key_path)
+    return _build_identity(state_dir, cert_pem, key_pem, cert_path, key_path)
+
+
+def _device_selector_matches(device_id: str, selector: str) -> bool:
+    selector = selector.strip().lower()
+    return bool(selector) and device_id.lower().startswith(selector)
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedClient:
+    device_id: str
+    cert_pem: bytes
+    paired_at: str
+
+
+class TrustedClients:
+    def __init__(self, state_dir: Path) -> None:
+        self.state_dir = ensure_private_dir(state_dir)
+        self.path = self.state_dir / "trusted_clients.json"
+
+    def _load_raw(self) -> dict[str, dict[str, Any]]:
+        data = read_private_json(self.path, {"clients": {}})
+        clients = data.get("clients", {})
+        if not isinstance(clients, dict):
+            raise RemoteError(
+                tr("状态文件格式无效：{path}").format(path=self.path)
+            )
+        return clients
+
+    def _save_raw(self, clients: dict[str, dict[str, Any]]) -> None:
+        write_private_json(self.path, {"clients": clients})
+
+    def list(self) -> list[TrustedClient]:
+        result = []
+        for device_id, record in self._load_raw().items():
+            if not isinstance(record, dict):
+                continue
+            try:
+                cert_pem = str(record["cert_pem"]).encode("ascii")
+                paired_at = str(record.get("paired_at", ""))
+            except (KeyError, UnicodeEncodeError):
+                continue
+            result.append(
+                TrustedClient(
+                    device_id=str(device_id),
+                    cert_pem=cert_pem,
+                    paired_at=paired_at,
+                )
+            )
+        result.sort(key=lambda item: (item.paired_at, item.device_id))
+        return result
+
+    def get(self, device_id: str) -> TrustedClient | None:
+        for item in self.list():
+            if item.device_id == device_id:
+                return item
+        return None
+
+    def is_trusted(self, device_id: str) -> bool:
+        return device_id in self._load_raw()
+
+    def cert_pems(self) -> list[bytes]:
+        return [item.cert_pem for item in self.list()]
+
+    def add(self, cert_pem: bytes) -> TrustedClient:
+        try:
+            cert = x509.load_pem_x509_certificate(cert_pem)
+        except ValueError as exc:
+            raise RemoteError(tr("设备证书格式无效。")) from exc
+        validate_device_certificate(cert)
+        device_id = certificate_fingerprint(certificate_der(cert))
+        record = {
+            "cert_pem": cert_pem.decode("ascii"),
+            "paired_at": iso_now(),
+        }
+        clients = self._load_raw()
+        clients[device_id] = record
+        self._save_raw(clients)
+        return TrustedClient(
+            device_id=device_id,
+            cert_pem=cert_pem,
+            paired_at=record["paired_at"],
+        )
+
+    def revoke(self, selector: str) -> TrustedClient:
+        target = self._resolve(selector)
+        clients = self._load_raw()
+        clients.pop(target.device_id, None)
+        self._save_raw(clients)
+        return target
+
+    def _resolve(self, selector: str) -> TrustedClient:
+        clients = self.list()
+        for item in clients:
+            if item.device_id == selector:
+                return item
+        matches = [
+            item for item in clients if _device_selector_matches(item.device_id, selector)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise UsageError(
+                tr("设备标识不唯一：{selector}，请使用更长的标识").format(
+                    selector=selector
+                )
+            )
+        raise UsageError(
+            tr("找不到受信任的设备：{selector}").format(selector=selector)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Peer:
+    id: str
+    name: str
+    host: str
+    port: int
+    cert_pem: bytes
+    paired_at: str
+
+    @property
+    def endpoint_label(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.port}"
+
+
+class PeerStore:
+    def __init__(self, state_dir: Path) -> None:
+        self.state_dir = ensure_private_dir(state_dir)
+        self.path = self.state_dir / "peers.json"
+
+    def _load_raw(self) -> dict[str, dict[str, Any]]:
+        data = read_private_json(self.path, {"peers": {}})
+        peers = data.get("peers", {})
+        if not isinstance(peers, dict):
+            raise RemoteError(
+                tr("状态文件格式无效：{path}").format(path=self.path)
+            )
+        return peers
+
+    def _save_raw(self, peers: dict[str, dict[str, Any]]) -> None:
+        write_private_json(self.path, {"peers": peers})
+
+    def list(self) -> list[Peer]:
+        result: list[Peer] = []
+        for peer_id, record in self._load_raw().items():
+            if not isinstance(record, dict):
+                continue
+            try:
+                cert_pem = str(record["cert_pem"]).encode("ascii")
+                result.append(
+                    Peer(
+                        id=str(peer_id),
+                        name=str(record.get("name") or peer_id[:16]),
+                        host=str(record["host"]).lower(),
+                        port=int(record["port"]),
+                        cert_pem=cert_pem,
+                        paired_at=str(record.get("paired_at", "")),
+                    )
+                )
+            except (KeyError, ValueError, TypeError, UnicodeEncodeError):
+                continue
+        result.sort(key=lambda item: (item.name.casefold(), item.id))
+        return result
+
+    def add(
+        self,
+        *,
+        cert_pem: bytes,
+        host: str,
+        port: int,
+        name: str,
+    ) -> Peer:
+        try:
+            cert = x509.load_pem_x509_certificate(cert_pem)
+        except ValueError as exc:
+            raise RemoteError(tr("设备证书格式无效。")) from exc
+        validate_device_certificate(cert)
+        peer_id = certificate_fingerprint(certificate_der(cert))
+        clean_name = name.strip()
+        if not clean_name:
+            raise UsageError(tr("设备名称不能为空。"))
+        if any(ord(char) < 0x20 for char in clean_name):
+            raise UsageError(tr("设备名称包含无效字符。"))
+        peers = self._load_raw()
+        for other_id, record in peers.items():
+            if other_id == peer_id:
+                continue
+            if isinstance(record, dict) and str(record.get("name", "")).casefold() == clean_name.casefold():
+                raise UsageError(
+                    tr("已存在同名设备：{name}").format(name=clean_name)
+                )
+        record = {
+            "name": clean_name,
+            "host": host.lower(),
+            "port": int(port),
+            "cert_pem": cert_pem.decode("ascii"),
+            "paired_at": iso_now(),
+        }
+        peers[peer_id] = record
+        self._save_raw(peers)
+        return Peer(
+            id=peer_id,
+            name=clean_name,
+            host=host.lower(),
+            port=int(port),
+            cert_pem=cert_pem,
+            paired_at=record["paired_at"],
+        )
+
+    def find_for_endpoint(self, host: str, port: int) -> list[Peer]:
+        normalized_host = host.lower()
+        return [
+            peer
+            for peer in self.list()
+            if peer.host == normalized_host and peer.port == int(port)
+        ]
+
+    def get(self, peer_id: str) -> Peer | None:
+        for peer in self.list():
+            if peer.id == peer_id:
+                return peer
+        return None
+
+    def resolve(self, selector: str) -> Peer:
+        peers = self.list()
+        text = selector.strip()
+        if not text:
+            raise UsageError(tr("请指定设备标识或名称。"))
+        for peer in peers:
+            if peer.id == text:
+                return peer
+        by_prefix = [
+            peer
+            for peer in peers
+            if _device_selector_matches(peer.id, text)
+            and len(text) >= 6
+        ]
+        if len(by_prefix) == 1:
+            return by_prefix[0]
+        by_name = [
+            peer for peer in peers if peer.name.casefold() == text.casefold()
+        ]
+        if len(by_name) == 1:
+            return by_name[0]
+        if len(by_prefix) > 1 or len(by_name) > 1:
+            raise UsageError(
+                tr("设备标识不唯一：{selector}，请使用更长的标识").format(
+                    selector=selector
+                )
+            )
+        raise UsageError(
+            tr("找不到已配对设备：{selector}").format(selector=selector)
+        )
+
+    def remove(self, selector: str) -> Peer:
+        peer = self.resolve(selector)
+        peers = self._load_raw()
+        peers.pop(peer.id, None)
+        self._save_raw(peers)
+        return peer
