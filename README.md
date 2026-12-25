@@ -4,6 +4,8 @@
 
 项目采用 **Apache License 2.0**，全文见 [LICENSE](LICENSE)。
 
+当前版本：**0.1.0-beta**（标准版本号 `0.1.0b0`，`qfs --version` 输出 `qfs 0.1.0b0`，Git 仓库内附加短哈希与脏状态）。
+
 ## 环境与安装
 
 - 使用项目自带的 `.venv`（Python 3.15）和 `uv`，不污染系统 Python。
@@ -39,6 +41,22 @@ uv run python tools/build.py
 - 默认成功后删除临时构建环境与工作目录；失败时保留并提示路径便于排查。重复构建可加 `--reuse-env` 复用 `.workbuddy\build-venv`；`--keep-work` 保留 PyInstaller 工作目录。
 - 常用选项：`--variant all|single|normal`、`--dist-dir DIR`、`--work-dir DIR`、`--build-env DIR`、`--reuse-env`、`--no-clean`、`--keep-work`、`--no-verify`、`--uv PATH`。
 - 产物仅在当前平台原生可执行（当前验收为 Windows x64）；`dist/`、`.workbuddy/` 已被 Git 忽略，不提交产物。首次构建需联网或已有 `uv` 缓存；PyInstaller 关于系统 DLL（如 `pdh.dll`、`bcrypt.dll`、`ntdll.dll`）的未解析提示属于常规排除，以隔离冒烟验证结果为准。
+
+## 版本与发布
+
+- **单一版本源**：`src/qfs/__init__.py` 的 `__version__` 是产品版本的唯一事实源；`pyproject.toml` 使用 hatchling 动态读取，不保留静态 `version`。
+- **版本形式与 tag 映射**：源码/包元数据/锁文件使用 PEP 440 规范形式，Git tag 无 `v` 前缀；`0.1.0b0` 对应 `0.1.0-beta`，`0.1.0bN` 对应 `0.1.0-beta.N`，`0.2.0rc1` 对应 `0.2.0-rc.1`，稳定版直接使用 `X.Y.Z`。映射由 `src/qfs/versioning.py` 统一提供。
+- **`qfs --version`**：在 Git 仓库内显示为 `qfs 0.1.0b0 (git <短哈希>)`；有未提交改动时追加 `-dirty` 显示为 `(git <短哈希>-dirty)`。无 `.git` 或 git 不可用时仅显示 `qfs 0.1.0b0`，不受 `--lang` 影响。
+- **日志与发布说明**：`CHANGELOG.md`（英文）与 `CHANGELOG.zh-CN.md`（中文）遵循 Keep a Changelog 并同步维护 `[Unreleased]`；每个发布版本在 `.github/release-notes/<tag>.md` 与 `<tag>.zh-CN.md` 提供双语发布说明。
+- **规范与流程文档**：分支/提交/版本政策与兼容承诺见 `CONTRIBUTING.md`，逐步发布流程见 `docs/release-checklist.md`，受支持版本与漏洞报告边界见 `SECURITY.md`；当前发布约定为每次行为变更在同一次合并前补齐中英 `[Unreleased]` 条目，发布时才提升版本号。
+- **发布工具**（纯标准库，复用 `qfs.versioning`）：
+  ```powershell
+  python tools/release.py verify
+  python tools/release.py prepare 0.1.0-beta --date 2026-12-25
+  python tools/release.py tag 0.1.0-beta
+  ```
+  `verify` 校验版本源、动态配置、双语日志/发布说明、README/SECURITY 一致性，带 `--tag` 时额外校验签名 annotated tag 与干净工作树；`prepare` 迁移 `[Unreleased]` 并生成双语发布说明骨架；`tag` 检查前置条件后创建签名 annotated tag（不自动提交、不自动 push）。
+- **兼容性承诺**：Beta 期允许 `0.x.y-beta` 并在更新日志中标注破坏性变更；自 `1.0.0` 起遵循 SemVer，破坏性变更升 major。SQLite schema、续传格式、网络协议/快照格式等格式版本独立管理，不随产品版本变化。
 
 ## 命令
 
