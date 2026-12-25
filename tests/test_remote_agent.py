@@ -632,3 +632,33 @@ def test_new_remote_help_is_available_in_all_languages(
         cli.main(["sync", "--help", "--lang", lang, "--color", "never"])
     assert excinfo.value.code == 0
     assert "--use-existing-tables" in capsys.readouterr().out
+
+
+def test_agent_key_loop_exits_on_ctrl_c_and_eof(monkeypatch) -> None:
+    from qfs import agent_cli
+    from qfs.net.pairing import PairingManager
+
+    class FakeConsole:
+        def __init__(self) -> None:
+            self.messages: list[str] = []
+
+        def message(self, text: str) -> None:
+            self.messages.append(text)
+
+    class FakeServer:
+        def __init__(self) -> None:
+            self.invitations = PairingManager()
+
+    # Windows msvcrt.getwch() reports Ctrl+C as \x03; the loop must exit
+    # instead of swallowing it and waiting forever. POSIX EOF ("") also exits.
+    for sequence in (["p", "\x03"], ["\x03"], [""]):
+        console = FakeConsole()
+        server = FakeServer()
+        keys = iter(sequence)
+        monkeypatch.setattr(
+            agent_cli, "_read_tty_key", lambda _timeout=0.2: next(keys)
+        )
+        agent_cli._agent_key_loop(server, console)
+        assert any("按 P 生成一次性配对码" in line for line in console.messages)
+        if "p" in sequence:
+            assert any("一次性配对码：" in line for line in console.messages)
