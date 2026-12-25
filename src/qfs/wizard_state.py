@@ -26,7 +26,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from qfs.net.uri import DEFAULT_PORT, format_endpoint
 from qfs.sync import SyncOptions
+
+DST_LOCAL = "local"
+DST_REMOTE = "remote"
 
 STATUS_IN_PROGRESS = "in_progress"
 STATUS_FAILED = "failed"
@@ -92,6 +96,28 @@ class SessionOptions:
     retries: int = 3
     dry_run: bool = False
     yes: bool = False
+    dst_type: str = DST_LOCAL
+    remote_peer_id: str = ""
+    remote_peer_name: str = ""
+    remote_host: str = ""
+    remote_port: int = DEFAULT_PORT
+    remote_alias: str = ""
+    remote_subpath: str = ""
+    remote_mode: str = ""
+
+    @property
+    def is_remote(self) -> bool:
+        return self.dst_type == DST_REMOTE
+
+    def remote_uri(self) -> str:
+        host = self.remote_host or "?"
+        endpoint = format_endpoint(host, int(self.remote_port or DEFAULT_PORT))
+        alias = self.remote_alias or "?"
+        suffix = f"/{self.remote_subpath}" if self.remote_subpath else ""
+        return f"qfs://{endpoint}/{alias}{suffix}"
+
+    def destination_text(self) -> str:
+        return self.remote_uri() if self.is_remote else self.dst
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,6 +133,14 @@ class SessionOptions:
             "retries": self.retries,
             "dry_run": self.dry_run,
             "yes": self.yes,
+            "dst_type": self.dst_type,
+            "remote_peer_id": self.remote_peer_id,
+            "remote_peer_name": self.remote_peer_name,
+            "remote_host": self.remote_host,
+            "remote_port": self.remote_port,
+            "remote_alias": self.remote_alias,
+            "remote_subpath": self.remote_subpath,
+            "remote_mode": self.remote_mode,
         }
 
     @classmethod
@@ -120,6 +154,19 @@ class SessionOptions:
         retries = data.get("retries")
         if not isinstance(retries, int) or isinstance(retries, bool):
             retries = 3
+        dst_type = data.get("dst_type")
+        if dst_type not in (DST_LOCAL, DST_REMOTE):
+            dst_type = DST_LOCAL
+        port = data.get("remote_port", DEFAULT_PORT)
+        if (
+            not isinstance(port, int)
+            or isinstance(port, bool)
+            or not (1 <= port <= 65535)
+        ):
+            port = DEFAULT_PORT
+        remote_mode = data.get("remote_mode")
+        if not isinstance(remote_mode, str):
+            remote_mode = ""
         return cls(
             src=str(data.get("src") or ""),
             dst=str(data.get("dst") or ""),
@@ -135,7 +182,26 @@ class SessionOptions:
             retries=max(0, retries),
             dry_run=bool(data.get("dry_run", False)),
             yes=bool(data.get("yes", False)),
+            dst_type=dst_type,
+            remote_peer_id=str(data.get("remote_peer_id") or ""),
+            remote_peer_name=str(data.get("remote_peer_name") or ""),
+            remote_host=str(data.get("remote_host") or ""),
+            remote_port=port,
+            remote_alias=str(data.get("remote_alias") or ""),
+            remote_subpath=str(data.get("remote_subpath") or ""),
+            remote_mode=remote_mode,
         )
+
+    def _with_target(self, other: "SessionOptions") -> "SessionOptions":
+        other.dst_type = self.dst_type
+        other.remote_peer_id = self.remote_peer_id
+        other.remote_peer_name = self.remote_peer_name
+        other.remote_host = self.remote_host
+        other.remote_port = self.remote_port
+        other.remote_alias = self.remote_alias
+        other.remote_subpath = self.remote_subpath
+        other.remote_mode = self.remote_mode
+        return other
 
     def effective(self, mode: str) -> "SessionOptions":
         """Simple mode uses only paths; advanced options apply only in advanced."""
@@ -153,8 +219,18 @@ class SessionOptions:
                 retries=self.retries,
                 dry_run=self.dry_run,
                 yes=self.yes,
+                dst_type=self.dst_type,
+                remote_peer_id=self.remote_peer_id,
+                remote_peer_name=self.remote_peer_name,
+                remote_host=self.remote_host,
+                remote_port=self.remote_port,
+                remote_alias=self.remote_alias,
+                remote_subpath=self.remote_subpath,
+                remote_mode=self.remote_mode,
             )
-        return SessionOptions(src=self.src, dst=self.dst)
+        return self._with_target(
+            SessionOptions(src=self.src, dst=self.dst)
+        )
 
     def to_sync_options(self, mode: str) -> SyncOptions:
         opts = self.effective(mode)
@@ -412,6 +488,9 @@ def filter_and_sort_sessions(
                     session.name,
                     session.options.src,
                     session.options.dst,
+                    session.options.destination_text(),
+                    session.options.remote_peer_name,
+                    session.options.remote_peer_id,
                     session.last_error or "",
                 )
             ).casefold()
