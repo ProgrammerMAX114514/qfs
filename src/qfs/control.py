@@ -93,6 +93,8 @@ class ProgressRow:
     total: int
     done: int
     rate: float
+    retry_attempt: int = 0
+    retry_total: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +117,8 @@ class _Slot:
     written: int = 0
     last_written: int = 0
     rate: float = 0.0
+    retry_attempt: int = 0
+    retry_total: int = 0
 
 
 class _TokenBucket:
@@ -763,6 +767,26 @@ class TransferControl:
                 self._written_total += int(written_delta)
             self._cond.notify_all()
 
+    def set_retry(self, slot_id: int, attempt: int, total: int) -> None:
+        """Mark one active file as being retried."""
+        with self._cond:
+            slot = self._slots.get(slot_id)
+            if slot is None:
+                return
+            slot.retry_attempt = max(0, int(attempt))
+            slot.retry_total = max(0, int(total))
+            self._cond.notify_all()
+
+    def clear_retry(self, slot_id: int) -> None:
+        """Clear the retry marker of one active file."""
+        with self._cond:
+            slot = self._slots.get(slot_id)
+            if slot is None:
+                return
+            slot.retry_attempt = 0
+            slot.retry_total = 0
+            self._cond.notify_all()
+
     def acquire_rate(self, amount: int) -> None:
         self._limiter.acquire(amount, self)
 
@@ -777,6 +801,8 @@ class TransferControl:
                         total=slot.total,
                         done=self._job_done.get(slot.job_key, 0),
                         rate=slot.rate,
+                        retry_attempt=slot.retry_attempt,
+                        retry_total=slot.retry_total,
                     )
                 )
             remaining = max(0, self._total_bytes - self._total_done)

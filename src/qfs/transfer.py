@@ -220,7 +220,7 @@ def transfer_file(
     for attempt in range(retries + 1):
         _checkpoint(control, cancel_event)
         try:
-            return _transfer_once(
+            entry = _transfer_once(
                 src_root,
                 dst_root,
                 item,
@@ -230,12 +230,17 @@ def transfer_file(
                 control=control,
                 token=token,
             )
+            if control is not None and token is not None:
+                control.clear_retry(token)
+            return entry
         except (SourceChangedError, CancelledError, PermanentTransferError):
             raise
         except (OSError, TransferError) as exc:
             last_error = exc
             if attempt >= retries:
                 break
+            if control is not None and token is not None:
+                control.set_retry(token, attempt + 1, retries + 1)
             delay = min(2.0, 0.25 * (2**attempt)) + random.uniform(0.0, 0.1)
             if control is not None:
                 control.sleep(delay)
@@ -244,6 +249,8 @@ def transfer_file(
                     raise CancelledError(tr("已取消。")) from exc
             else:
                 time.sleep(delay)
+    if control is not None and token is not None:
+        control.clear_retry(token)
     raise TransferError(
         tr("{path}: 重试 {retries} 次后仍失败：{error}").format(
             path=item.entry.rel_path,

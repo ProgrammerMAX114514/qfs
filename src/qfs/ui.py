@@ -341,6 +341,10 @@ def _help_lines(snapshot: TransferSnapshot, width: int) -> list[Text]:
             maximum=status.maximum_workers
         ),
     )
+    add(
+        "  ↻      ",
+        tr("文件重试中：标签显示已重试次数与总尝试次数"),
+    )
     add("  H / ?  ", tr("打开或关闭本帮助"))
     add(
         "  Q      ",
@@ -632,10 +636,16 @@ def render_dashboard(
             if row.rate > 0
             else (0.0 if row.done >= row.total else None)
         )
+        retrying = row.retry_total > 0
+        label = f"[{row.slot_id}]"
+        label_style = "bold #94A3B8"
+        if retrying:
+            label = f"[{row.slot_id}]↻{row.retry_attempt}/{row.retry_total}"
+            label_style = "bold #FBBF24"
         table.add_row(
             *row_cells(
-                label=f"[{row.slot_id}]",
-                label_style="bold #94A3B8",
+                label=label,
+                label_style=label_style,
                 name=row.name,
                 name_style="bold",
                 done=row.done,

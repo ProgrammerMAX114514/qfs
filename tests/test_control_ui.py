@@ -152,8 +152,9 @@ def test_short_terminal_hides_rows_with_explicit_overflow_not_stale() -> None:
     assert "已暂停" in text
 
     help_text = _plain(
-        render_dashboard(snapshot, width=100, height=14, show_help=True)
-    )
+            render_dashboard(snapshot, width=100, height=18, show_help=True),
+            width=100,
+        )
     assert "按键与运行说明" in help_text
     assert "速度档位" in help_text
     assert "全速" in help_text
@@ -342,6 +343,35 @@ def test_pause_stops_rate_and_eta_until_resume() -> None:
     clock[0] = 5.0
     control.tick(load=(0.0, 1.0, 0.0))
     assert control.snapshot().rate > 0
+
+
+def test_retry_status_is_shown_in_the_dashboard() -> None:
+    items = [transfer_item("f0.bin", b"x" * 10000, mtime_ns=1)]
+    control = TransferControl(
+        items,
+        {},
+        maximum=2,
+        initial=1,
+        load_provider=lambda: (None, None, None),
+    )
+    slot = control.begin_file(items[0])
+    control.set_retry(slot, 2, 3)
+    snapshot = control.snapshot()
+    row = snapshot.rows[0]
+    assert row.retry_attempt == 2
+    assert row.retry_total == 3
+    text = _plain(
+        render_dashboard(snapshot, width=120, height=20), width=120
+    )
+    assert "↻2/3" in text
+
+    control.clear_retry(slot)
+    snapshot = control.snapshot()
+    assert snapshot.rows[0].retry_total == 0
+    text = _plain(
+        render_dashboard(snapshot, width=120, height=20), width=120
+    )
+    assert "↻" not in text
 
 
 def test_manual_concurrency_adjustment_overrides_auto_scheduler() -> None:

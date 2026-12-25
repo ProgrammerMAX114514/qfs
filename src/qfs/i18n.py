@@ -1291,6 +1291,12 @@ def _load_catalog() -> None:
         hk="手動增減並行數（1 到 {maximum}）；按 S 切回自動調度",
     )
     _register(
+        "文件重试中：标签显示已重试次数与总尝试次数",
+        en="File retry in progress: the label shows the current attempt and the total attempts",
+        tw="檔案重試中：標籤顯示已重試次數與總嘗試次數",
+        hk="檔案重試中：標籤顯示已重試次數與總嘗試次數",
+    )
+    _register(
         "标准输入不是终端，按键不可用",
         en="Keys unavailable: stdin is not a terminal",
         tw="標準輸入不是終端機，按鍵不可用",
