@@ -235,3 +235,142 @@ def test_repo_version_line_shape() -> None:
         rf"qfs {re.escape(__version__)}(?: \(git [0-9a-f]+(?:-dirty)?\))?",
         line,
     ), line
+
+
+def _copy_release_docs(root: Path) -> None:
+    import shutil
+
+    for name in (
+        "README.md",
+        "CHANGELOG.md",
+        "CHANGELOG.zh-CN.md",
+        "SECURITY.md",
+        ".github/release-notes/0.1.0-beta.md",
+        ".github/release-notes/0.1.0-beta.zh-CN.md",
+    ):
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / name, target)
+
+
+def test_repository_release_docs_are_consistent() -> None:
+    from qfs.release_docs import collect_docs_errors
+
+    assert collect_docs_errors(REPO_ROOT, __version__) == []
+
+
+def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
+    from qfs.release_docs import collect_docs_errors
+
+    def errors_for(name: str, mutate) -> str:
+        root = tmp_path / name
+        _copy_release_docs(root)
+        mutate(root)
+        return "\n".join(collect_docs_errors(root, __version__))
+
+    def drop_zh_bullet(root: Path) -> None:
+        path = root / "CHANGELOG.zh-CN.md"
+        text = path.read_text(encoding="utf-8")
+        text = text.replace(
+            "- 基于 BLAKE3 的单向增量同步：各端独立 SQLite 角色哈希表与元数据缓存、Git 风格排除规则、原子传输、重试与 32 MiB 检查点续传。\n",
+            "",
+        )
+        path.write_text(text, encoding="utf-8")
+
+    assert "分类条目数量不一致" in errors_for("drop-bullet", drop_zh_bullet)
+
+    def wrong_zh_date(root: Path) -> None:
+        path = root / "CHANGELOG.zh-CN.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "## [0.1.0-beta] - 2026-12-25",
+                "## [0.1.0-beta] - 2026-12-24",
+            ),
+            encoding="utf-8",
+        )
+
+    assert "日期不一致" in errors_for("wrong-date", wrong_zh_date)
+
+    def wrong_readme(root: Path) -> None:
+        path = root / "README.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "当前版本：**0.1.0-beta**", "当前版本：**0.1.0-rc.1**"
+            ),
+            encoding="utf-8",
+        )
+
+    assert "README.md 当前版本标签不一致" in errors_for("readme", wrong_readme)
+
+    def drop_security_row(root: Path) -> None:
+        path = root / "SECURITY.md"
+        path.write_text(
+            "\n".join(
+                line
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if "0.1.0-beta" not in line
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    assert "SECURITY.md 受支持版本表缺少当前版本" in errors_for(
+        "security", drop_security_row
+    )
+
+    def add_todo(root: Path) -> None:
+        path = root / ".github/release-notes/0.1.0-beta.zh-CN.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "- 本地同步保持默认路径",
+                "- TODO 本地同步保持默认路径",
+            ),
+            encoding="utf-8",
+        )
+
+    assert "未填占位" in errors_for("todo", add_todo)
+
+    def remove_zh_notes(root: Path) -> None:
+        (root / ".github/release-notes/0.1.0-beta.zh-CN.md").unlink()
+
+    assert "无法读取" in errors_for("missing-notes", remove_zh_notes)
+
+    def wrong_latest(root: Path) -> None:
+        path = root / "CHANGELOG.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "## [0.1.0-beta] - 2026-12-25",
+                "## [0.1.0-beta.1] - 2026-12-25",
+            ),
+            encoding="utf-8",
+        )
+
+    assert "最新已发布版本与当前版本不一致" in errors_for(
+        "latest", wrong_latest
+    )
+
+
+def test_docs_parsers_reject_malformed_inputs() -> None:
+    from qfs.release_docs import (
+        parse_changelog,
+        parse_readme_version,
+        parse_release_notes,
+    )
+
+    with pytest.raises(ValueError):
+        parse_changelog("## [Unreleased]\n\nNothing yet.\n", language="en")
+    with pytest.raises(ValueError):
+        parse_changelog(
+            "## [0.1.0-beta] - 2026-12-25\n\n### Added\n- x\n",
+            language="en",
+        )
+    with pytest.raises(ValueError):
+        parse_changelog(
+            "## [Unreleased]\n\nNothing yet.\n\n"
+            "## [0.1.0-beta] - 2026-13-99\n\n### Added\n- x\n",
+            language="en",
+        )
+    with pytest.raises(ValueError):
+        parse_readme_version("no version line\n")
+    with pytest.raises(ValueError):
+        parse_release_notes("# Release Notes - qfs 0.1.0-beta\n", language="en")
