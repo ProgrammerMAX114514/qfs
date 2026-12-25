@@ -67,6 +67,10 @@ def _agent_key_loop(server: AgentServer, console: Console) -> None:
         key = _read_tty_key()
         if key is None:
             continue
+        if key == "" or key == "\x03":
+            # On Windows msvcrt.getwch() returns Ctrl+C as \x03 instead of
+            # raising KeyboardInterrupt; treat it (and POSIX EOF) as exit.
+            return
         if key in ("p", "P"):
             invite = server.invitations.create_invitation()
             console.message(
