@@ -415,3 +415,140 @@ def test_verify_signed_tag_cases(tmp_path, monkeypatch) -> None:
     )
     assert any("tag 与当前版本不一致" in item for item in errors)
     assert any("tag 无效" in item or "不一致" in item for item in errors)
+
+
+def _make_fake_wheel(path: Path, embedded_version: str) -> None:
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            f"qfs-{embedded_version}.dist-info/METADATA",
+            "Metadata-Version: 2.1\n"
+            "Name: qfs\n"
+            f"Version: {embedded_version}\n",
+        )
+
+
+def _make_fake_sdist(path: Path, embedded_version: str) -> None:
+    import io
+    import tarfile
+
+    data = (
+        "Metadata-Version: 2.1\n"
+        "Name: qfs\n"
+        f"Version: {embedded_version}\n"
+    ).encode("utf-8")
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo(f"qfs-{embedded_version}/PKG-INFO")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+
+
+def test_verify_dist_metadata_checks_wheels_and_sdists(tmp_path) -> None:
+    from qfs import __version__
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    _make_fake_wheel(
+        dist / f"qfs-{__version__}-py3-none-any.whl", __version__
+    )
+    _make_fake_sdist(dist / f"qfs-{__version__}.tar.gz", __version__)
+    assert release_tool.verify_dist_metadata(dist, __version__) == []
+
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    _make_fake_wheel(
+        bad / f"qfs-{__version__}-py3-none-any.whl", "9.9.9"
+    )
+    errors = release_tool.verify_dist_metadata(bad, __version__)
+    assert any("元数据版本不一致" in item for item in errors)
+
+    wrong_name = tmp_path / "wrong-name"
+    wrong_name.mkdir()
+    _make_fake_wheel(
+        wrong_name / "qfs-9.9.9-py3-none-any.whl", __version__
+    )
+    errors = release_tool.verify_dist_metadata(wrong_name, __version__)
+    assert any("wheel 文件名版本" in item for item in errors)
+
+    bad_sdist = tmp_path / "bad-sdist"
+    bad_sdist.mkdir()
+    _make_fake_sdist(bad_sdist / f"qfs-{__version__}.tar.gz", "9.9.9")
+    errors = release_tool.verify_dist_metadata(bad_sdist, __version__)
+    assert any("sdist 元数据版本不一致" in item for item in errors)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert "未找到" in release_tool.verify_dist_metadata(empty, __version__)[0]
+    assert (
+        "不存在"
+        in release_tool.verify_dist_metadata(tmp_path / "nope", __version__)[0]
+    )
+
+
+def test_checksums_write_and_verify_cli(tmp_path, capsys) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "a.bin").write_bytes(b"alpha")
+    sub = dist / "sub"
+    sub.mkdir()
+    (sub / "b.txt").write_text("beta\n", encoding="utf-8")
+
+    entries = release_tool.compute_checksums(dist)
+    assert [name for _digest, name in entries] == ["a.bin", "sub/b.txt"]
+    assert all(len(digest) == 64 for digest, _name in entries)
+
+    code = release_tool.main(["checksums", "--dist", str(dist)])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "a.bin" in out and "sub/b.txt" in out
+
+    code = release_tool.main(
+        ["checksums", "--dist", str(dist), "--write"]
+    )
+    assert code == 0
+    sums = (dist / "SHA256SUMS.txt").read_text(encoding="utf-8")
+    assert "a.bin" in sums and "SHA256SUMS.txt" not in sums
+    assert release_tool.verify_checksums(dist) == []
+
+    code = release_tool.main(["checksums", "--dist", str(dist), "--check"])
+    assert code == 0
+    assert "校验和校验通过" in capsys.readouterr().out
+
+    (dist / "a.bin").write_bytes(b"tampered")
+    errors = release_tool.verify_checksums(dist)
+    assert any("校验和不匹配" in item for item in errors)
+    code = release_tool.main(["checksums", "--dist", str(dist), "--check"])
+    assert code == 1
+    assert "校验和不匹配" in capsys.readouterr().err
+
+    (dist / "a.bin").unlink()
+    assert any(
+        "缺失" in item for item in release_tool.verify_checksums(dist)
+    )
+
+
+def test_verify_repository_accepts_dist_dir(tmp_path, capsys) -> None:
+    from qfs import __version__
+
+    real = Path(__file__).resolve().parents[1]
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    _make_fake_wheel(
+        dist / f"qfs-{__version__}-py3-none-any.whl", __version__
+    )
+    assert release_tool.verify_dist_metadata(dist, __version__) == []
+    code = release_tool.main(
+        ["verify", "--root", str(real), "--dist", str(dist)]
+    )
+    assert code == 0
+    assert "已核对构建产物元数据" in capsys.readouterr().out
+
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    _make_fake_wheel(bad / f"qfs-{__version__}-py3-none-any.whl", "0.0.1")
+    code = release_tool.main(
+        ["verify", "--root", str(real), "--dist", str(bad)]
+    )
+    assert code == 1
+    assert "元数据版本不一致" in capsys.readouterr().err

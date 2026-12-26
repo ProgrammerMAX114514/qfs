@@ -20,10 +20,13 @@ from __future__ import annotations
 import argparse
 import ast
 import datetime as _dt
+import hashlib
 import os
 import subprocess
 import sys
+import tarfile
 import tomllib
+import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -140,11 +143,179 @@ def _verify_pyproject(repo_root: Path, errors: list[str]) -> None:
         )
 
 
+def _metadata_version(text: str) -> str | None:
+    for line in text.splitlines():
+        if line.startswith("Version:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def verify_dist_metadata(dist_dir: Path, version: str) -> list[str]:
+    """Check wheel/sdist filenames and embedded metadata against version."""
+    dist = Path(dist_dir).expanduser().resolve()
+    errors: list[str] = []
+    if not dist.is_dir():
+        return [f"构建产物目录不存在：{dist}"]
+    wheels = sorted(dist.glob("qfs-*.whl"))
+    sdists = sorted(dist.glob("qfs-*.tar.gz"))
+    if not wheels and not sdists:
+        return [f"构建产物目录中未找到 qfs 的 .whl 或 .tar.gz：{dist}"]
+    expected_prefix = f"qfs-{version}"
+    for wheel in wheels:
+        if not wheel.name.startswith(f"{expected_prefix}-"):
+            errors.append(
+                f"wheel 文件名版本与当前版本不一致：{wheel.name}"
+                f"（期望 {expected_prefix}-...）"
+            )
+        try:
+            with zipfile.ZipFile(wheel) as archive:
+                names = [
+                    name
+                    for name in archive.namelist()
+                    if name.endswith("/METADATA")
+                ]
+                if not names:
+                    errors.append(f"wheel 缺少 METADATA：{wheel.name}")
+                    continue
+                meta = archive.read(sorted(names)[0]).decode(
+                    "utf-8", errors="replace"
+                )
+        except (OSError, zipfile.BadZipFile, KeyError) as exc:
+            errors.append(f"无法读取 wheel {wheel.name}：{exc}")
+            continue
+        embedded = _metadata_version(meta)
+        if embedded != version:
+            errors.append(
+                f"wheel 元数据版本不一致：{wheel.name} 内为 {embedded!r}，"
+                f"期望 {version!r}"
+            )
+    for sdist in sdists:
+        if sdist.name != f"qfs-{version}.tar.gz":
+            errors.append(
+                f"sdist 文件名版本与当前版本不一致：{sdist.name}"
+                f"（期望 qfs-{version}.tar.gz）"
+            )
+        try:
+            with tarfile.open(sdist, "r:gz") as archive:
+                members = [
+                    member
+                    for member in archive.getmembers()
+                    if member.name.endswith("/PKG-INFO")
+                ]
+                if not members:
+                    errors.append(f"sdist 缺少 PKG-INFO：{sdist.name}")
+                    continue
+                handle = archive.extractfile(members[0])
+                if handle is None:
+                    errors.append(f"sdist 无法读取 PKG-INFO：{sdist.name}")
+                    continue
+                meta = handle.read().decode("utf-8", errors="replace")
+        except (OSError, tarfile.TarError) as exc:
+            errors.append(f"无法读取 sdist {sdist.name}：{exc}")
+            continue
+        embedded = _metadata_version(meta)
+        if embedded != version:
+            errors.append(
+                f"sdist 元数据版本不一致：{sdist.name} 内为 {embedded!r}，"
+                f"期望 {version!r}"
+            )
+    return errors
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        raise ReleaseError(f"无法读取文件计算校验和：{path}：{exc}") from exc
+    return digest.hexdigest()
+
+
+def compute_checksums(dist_dir: Path) -> list[tuple[str, str]]:
+    """Return sorted ``(sha256, relative_posix_path)`` pairs for a directory."""
+    dist = Path(dist_dir).expanduser().resolve()
+    if not dist.is_dir():
+        raise ReleaseError(f"校验和目录不存在：{dist}")
+    entries: list[tuple[str, str]] = []
+    for path in sorted(
+        dist.rglob("*"), key=lambda item: item.relative_to(dist).as_posix()
+    ):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(dist).as_posix()
+        if relative == "SHA256SUMS.txt":
+            continue
+        entries.append((_sha256_file(path), relative))
+    if not entries:
+        raise ReleaseError(f"目录中没有文件可计算校验和：{dist}")
+    return entries
+
+
+def format_checksums(entries: Sequence[tuple[str, str]]) -> str:
+    return "".join(f"{digest}  {name}\n" for digest, name in entries)
+
+
+def write_checksums(dist_dir: Path) -> Path:
+    dist = Path(dist_dir).expanduser().resolve()
+    entries = compute_checksums(dist)
+    target = dist / "SHA256SUMS.txt"
+    _write_text_atomic(target, format_checksums(entries))
+    return target
+
+
+def verify_checksums(dist_dir: Path) -> list[str]:
+    """Verify an existing ``SHA256SUMS.txt`` against files in the directory."""
+    dist = Path(dist_dir).expanduser().resolve()
+    target = dist / "SHA256SUMS.txt"
+    errors: list[str] = []
+    if not dist.is_dir():
+        return [f"校验和目录不存在：{dist}"]
+    if not target.is_file():
+        return [f"缺少校验和文件：{target}"]
+    try:
+        text = _read_text(target)
+    except ReleaseError as exc:
+        return [str(exc)]
+    seen = 0
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or len(parts[0]) != 64 or not parts[1]:
+            errors.append(f"SHA256SUMS.txt 第 {line_no} 行格式无效")
+            continue
+        expected, name = parts[0].lower(), parts[1].strip()
+        seen += 1
+        candidate = (dist / name).resolve()
+        try:
+            candidate.relative_to(dist)
+        except ValueError:
+            errors.append(f"SHA256SUMS.txt 条目越出目录：{name}")
+            continue
+        if not candidate.is_file():
+            errors.append(f"校验和条目对应文件缺失：{name}")
+            continue
+        try:
+            actual = _sha256_file(candidate)
+        except ReleaseError as exc:
+            errors.append(str(exc))
+            continue
+        if actual != expected:
+            errors.append(f"校验和不匹配：{name}")
+    if seen == 0 and not errors:
+        errors.append("SHA256SUMS.txt 没有任何有效条目")
+    return errors
+
+
 def verify_repository(
     repo_root: Path,
     *,
     tag: str | None = None,
     git_runner: Runner = subprocess.run,
+    dist_dir: Path | None = None,
 ) -> list[str]:
     """Return all source/documentation/tag consistency errors."""
     root = Path(repo_root).resolve()
@@ -172,6 +343,8 @@ def verify_repository(
                         f"tag 与当前版本不一致：tag {tag} 对应 {canonical}，"
                         f"当前版本 {version}"
                     )
+        if dist_dir is not None:
+            errors.extend(verify_dist_metadata(dist_dir, version))
     if tag is not None:
         errors.extend(_verify_git_tag(root, tag, git_runner))
     return errors
@@ -535,6 +708,32 @@ def _build_parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--tag", default=None, metavar="TAG", help="同时校验指定 Git tag"
     )
+    verify.add_argument(
+        "--dist",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="同时校验该目录下 qfs wheel/sdist 文件名与元数据版本",
+    )
+    checksums = sub.add_parser(
+        "checksums",
+        parents=[common],
+        help="生成或校验构建产物目录的 SHA256SUMS.txt",
+        description=(
+            "默认输出目录内文件的 SHA-256；--write 原子写入 SHA256SUMS.txt；"
+            "--check 校验已有 SHA256SUMS.txt。"
+        ),
+    )
+    checksums.add_argument(
+        "--dist", type=Path, required=True, metavar="DIR", help="构建产物目录"
+    )
+    checksum_mode = checksums.add_mutually_exclusive_group()
+    checksum_mode.add_argument(
+        "--write", action="store_true", help="写入 SHA256SUMS.txt"
+    )
+    checksum_mode.add_argument(
+        "--check", action="store_true", help="校验已有 SHA256SUMS.txt"
+    )
     prepare = sub.add_parser(
         "prepare",
         parents=[common],
@@ -561,7 +760,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = _resolve_root(getattr(args, "root", None))
     try:
         if args.command == "verify":
-            errors = verify_repository(root, tag=args.tag)
+            errors = verify_repository(
+                root, tag=args.tag, dist_dir=args.dist
+            )
             if errors:
                 print(f"校验失败（{len(errors)} 项）：", file=sys.stderr)
                 for item in errors:
@@ -573,6 +774,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.tag is not None:
                 print(f"已核对签名 tag：{args.tag} 指向 HEAD")
+            if args.dist is not None:
+                print(f"已核对构建产物元数据：{args.dist}")
+            return 0
+        if args.command == "checksums":
+            dist = args.dist.expanduser().resolve()
+            if args.check:
+                errors = verify_checksums(dist)
+                if errors:
+                    print(f"校验和校验失败（{len(errors)} 项）：", file=sys.stderr)
+                    for item in errors:
+                        print(f"- {item}", file=sys.stderr)
+                    return 1
+                print(f"校验和校验通过：{dist / 'SHA256SUMS.txt'}")
+                return 0
+            if args.write:
+                target = write_checksums(dist)
+                print(f"已写入校验和：{target}")
+                return 0
+            for digest, name in compute_checksums(dist):
+                print(f"{digest}  {name}")
             return 0
         if args.command == "prepare":
             changed = prepare_release(root, args.tag, date_str=args.date)
