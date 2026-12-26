@@ -1,0 +1,74 @@
+name: Bug report
+description: Report a reproducible defect.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: qfs version
+      description: Output of `qfs --version` (include the commit and whether the build was dirty).
+      placeholder: "qfs 0.1.0b2 (git 1234abc)"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows version and terminal
+      description: Windows version/build, terminal host, and whether run from source or a built executable.
+      placeholder: "Windows 11 24H2, Windows Terminal, qfs 0.1.0b2 single-file exe"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Local sync (`qfs sync`)
+        - Hashing / tables (`qfs hash`)
+        - Plan / pager (`qfs plan`)
+        - Wizard (`qfs wizard`)
+        - Remote agent / pairing
+        - Offline snapshots (`qfs snapshot`)
+        - Build / tools / other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Minimal commands or wizard steps that trigger the issue.
+      placeholder: |
+        1. Create a and b ...
+        2. Run `qfs sync a b ...`
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the error message, exit code, and any relevant sanitized output.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized logs or audit excerpts
+      description: Optional. Run `python tools/devtool.py status --json` or attach excerpts. Remove private keys, pairing codes, tokens, and absolute personal paths.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Data safety
+      options:
+        - label: I removed private keys, pairing codes, tokens, and sensitive personal paths from this report.
+          required: true

@@ -1,0 +1,3 @@
+# Default code owner for the two-account review workflow.
+# See docs/review-workflow.md; the reviewer account never pushes or merges.
+* @BuddyPRReviewer

@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-test:
+    name: Verify and test
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      QFS_TEST_DIR: '${{ runner.temp }}\qfs-test'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv and Python 3.15
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: '0.13.6'
+          enable-cache: true
+
+      - name: Sync environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install 3.15
+          uv sync --frozen --all-groups --python 3.15
+
+      - name: Verify release documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/python.exe tools/release.py verify
+
+      - name: Run full test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/python.exe -m pytest -p no:cacheprovider
+
+      - name: Check text hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/python.exe tools/devtool.py check-text
+
+      - name: Check commit signature headers
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            base="$PUSH_BEFORE_SHA"
+          fi
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            .venv/Scripts/python.exe tools/devtool.py check-signatures --base "$base"
+          else
+            .venv/Scripts/python.exe tools/devtool.py check-signatures --limit 200
+          fi

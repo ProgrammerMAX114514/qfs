@@ -1,0 +1,205 @@
+# Copyright 2026 ProgrammerMAX
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+from qfs import __version__
+from qfs.versioning import tag_from_version
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_URL = "https://github.com/ProgrammerMAX114514/qfs"
+
+
+def _read(relative: str) -> str:
+    return (REPO_ROOT / relative).read_text(encoding="utf-8")
+
+
+def test_github_community_files_and_owners() -> None:
+    originals = {
+        "CODEOWNERS": ["* @BuddyPRReviewer"],
+        "PULL_REQUEST_TEMPLATE.md": [
+            "GPG",
+            "CHANGELOG",
+            "merge commit",
+            "tools/devtool.py check-text",
+        ],
+        "ISSUE_TEMPLATE/config.yml": [
+            "blank_issues_enabled: false",
+            f"{REPO_URL}/security/advisories/new",
+            f"{REPO_URL}/discussions",
+        ],
+        "ISSUE_TEMPLATE/bug_report.yml": [
+            "name: Bug report",
+            "labels: [\"bug\"]",
+            "required: true",
+        ],
+        "ISSUE_TEMPLATE/feature_request.yml": [
+            "name: Feature request",
+            "labels: [\"enhancement\"]",
+        ],
+        "ISSUE_TEMPLATE/documentation.yml": [
+            "name: Documentation issue",
+            "labels: [\"documentation\"]",
+        ],
+    }
+    for relative, needles in originals.items():
+        text = _read(f".github/{relative}")
+        for needle in needles:
+            assert needle in text, (relative, needle)
+
+    key = _read(".github/gpg-public-key.asc")
+    assert key.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+    assert "END PGP PUBLIC KEY BLOCK" in key
+    assert "PRIVATE KEY" not in key
+
+
+def test_ci_workflow_contract() -> None:
+    text = _read(".github/workflows/ci.yml")
+    for needle in (
+        "push:",
+        "branches: [main]",
+        "pull_request:",
+        "workflow_dispatch:",
+        "contents: read",
+        "name: Verify and test",
+        "runs-on: windows-latest",
+        "actions/checkout@v7",
+        "fetch-depth: 0",
+        "astral-sh/setup-uv@v10.4.2",
+        "version: '0.13.6'",
+        "uv python install 3.15",
+        "uv sync --frozen --all-groups --python 3.15",
+        "QFS_TEST_DIR",
+        "tools/release.py verify",
+        "pytest -p no:cacheprovider",
+        "tools/devtool.py check-text",
+        "tools/devtool.py check-signatures",
+    ):
+        assert needle in text, needle
+    assert "contents: write" not in text
+
+
+def test_release_workflow_contract() -> None:
+    text = _read(".github/workflows/release.yml")
+    for needle in (
+        "tags:",
+        "'[0-9]*'",
+        "workflow_dispatch:",
+        "inputs:",
+        "contents: write",
+        "name: Build and publish",
+        "runs-on: windows-latest",
+        "actions/checkout@v7",
+        "ref: refs/tags/${{ steps.meta.outputs.tag }}",
+        "fetch-tags: true",
+        "astral-sh/setup-uv@v10.4.2",
+        "uv python install 3.15",
+        "uv sync --frozen --all-groups --python 3.15",
+        ".github/gpg-public-key.asc",
+        "tools/release.py verify --tag",
+        "pytest -p no:cacheprovider",
+        "uv build --out-dir dist/python",
+        "tools/release.py verify --dist dist/python",
+        "tools/build.py --dist-dir dist/app",
+        "dist/app/single/qfs.exe",
+        "dist/app/normal/qfs/qfs.exe",
+        "tools/release.py checksums --dist dist/release --write",
+        "tools/release.py checksums --dist dist/release --check",
+        ".github/release-notes",
+        "**Full Changelog**",
+        f"https://github.com/${{{{ github.repository }}}}/compare/",
+        "softprops/action-gh-release@v3",
+        "prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}",
+        "fail_on_unmatched_files: true",
+        "body_path: ${{ env.RELEASE_BODY }}",
+    ):
+        assert needle in text, needle
+    assert "pypi" not in text.lower()
+    assert "twine" not in text.lower()
+
+
+def test_public_documents_and_metadata() -> None:
+    readme_en = _read("README.md")
+    readme_zh = _read("README.zh-CN.md")
+    for text in (readme_en, readme_zh):
+        assert f"{REPO_URL}/actions/workflows/ci.yml/badge.svg" in text
+        assert "img.shields.io/github/v/release/ProgrammerMAX114514/qfs" in text
+        assert "Apache License 2.0" in text
+    assert "(README.zh-CN.md)" in readme_en
+    assert "(README.md)" in readme_zh
+    assert "NOTICE" in readme_en and "NOTICE" in readme_zh
+    assert "AGENTS.md" in readme_en
+
+    agents = _read("AGENTS.md")
+    for needle in (
+        "--basetemp",
+        "never squash or rebase",
+        "BuddyPRReviewer",
+        "GPG-signed",
+        "check-text",
+        "release.py",
+    ):
+        assert needle in agents, needle
+
+    notice = _read("NOTICE")
+    assert "Apache License, Version 2.0" in notice
+    assert "AI-assisted" in notice
+    assert "--no-quarantine" in notice
+
+    review = _read("docs/review-workflow.md")
+    for needle in (
+        "BuddyPRReviewer",
+        "require_code_owner_reviews",
+        "dismiss_stale_reviews",
+        "require_last_push_approval",
+        "enforce_admins",
+        "GH_TOKEN",
+        "Merge commits are allowed and required",
+    ):
+        assert needle in review, needle
+
+    contributing = _read("CONTRIBUTING.md")
+    assert "## Pull requests and review" in contributing
+    assert "# 贡献指南" in contributing
+    security = _read("SECURITY.md")
+    assert f"{REPO_URL}/security/advisories/new" in security
+    assert "# 安全策略" in security
+    current_tag = tag_from_version(__version__)
+    assert f"`{current_tag}`" in security and f"`{__version__}`" in security
+
+    for tag in (current_tag, "0.1.0-beta.1", "0.1.0-beta"):
+        for suffix in (".md", ".zh-CN.md"):
+            notes = _read(f".github/release-notes/{tag}{suffix}")
+            assert "TODO" not in notes
+            assert tag in notes
+
+    attrs = _read(".gitattributes")
+    assert "* text=auto eol=lf" in attrs
+    assert "*.md text eol=lf" in attrs
+
+    project = tomllib.loads(_read("pyproject.toml"))["project"]
+    assert project["authors"] == [{"name": "ProgrammerMAX"}]
+    assert project["license-files"] == ["LICENSE", "NOTICE"]
+    assert project["requires-python"] == ">=3.15"
+    urls = project["urls"]
+    assert urls["Homepage"] == REPO_URL
+    assert urls["Repository"] == REPO_URL
+    assert urls["Issues"] == f"{REPO_URL}/issues"
+    assert urls["Changelog"].startswith(f"{REPO_URL}/blob/main/")
+    assert project["keywords"]
+    assert "Development Status :: 4 - Beta" in project["classifiers"]
+    assert not any("3.15" in item for item in project["classifiers"])

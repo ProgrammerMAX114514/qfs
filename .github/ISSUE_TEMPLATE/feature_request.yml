@@ -1,0 +1,46 @@
+name: Feature request
+description: Propose a new capability or behavior change.
+title: "feature: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is awkward or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like, including relevant CLI options or UI expectations.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Local sync
+        - Remote agent / pairing / permissions
+        - Wizard
+        - Offline snapshots
+        - Dashboard / speed control
+        - Build / tools / docs
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Existing workarounds or other designs you considered.
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This request describes one focused change; I understand real-data destructive behavior and security trade-offs need explicit discussion.
+          required: true

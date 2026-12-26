@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (for example 0.1.0-beta.2)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}-${{ github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      QFS_TEST_DIR: '${{ runner.temp }}\qfs-test'
+      TAG_INPUT: ${{ github.event.inputs.tag }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Resolve and validate tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$TAG_INPUT"
+          if [ -z "$tag" ]; then
+            tag="$REF_NAME"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $tag"
+
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install uv and Python 3.15
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: '0.13.6'
+          enable-cache: true
+
+      - name: Sync environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install 3.15
+          uv sync --frozen --all-groups --python 3.15
+
+      - name: Verify signed release tag and documentation
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! command -v gpg >/dev/null 2>&1; then
+            export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg-release"
+          rm -rf "$GNUPGHOME"
+          mkdir -p "$GNUPGHOME"
+          gpg --batch --import .github/gpg-public-key.asc
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          .venv/Scripts/python.exe tools/release.py verify --tag "$TAG"
+
+      - name: Run full test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/python.exe -m pytest -p no:cacheprovider
+
+      - name: Build Python distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv build --out-dir dist/python
+          .venv/Scripts/python.exe tools/release.py verify --dist dist/python
+
+      - name: Build standalone executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/python.exe tools/build.py --dist-dir dist/app
+
+      - name: Verify built executable versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(.venv/Scripts/python.exe -c 'import sys; sys.path.insert(0, "src"); from qfs import __version__; print(__version__)')"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          for exe in dist/app/single/qfs.exe dist/app/normal/qfs/qfs.exe; do
+            out="$("$exe" --version)"
+            echo "$exe -> $out"
+            case "$out" in
+              "qfs $version"|"qfs $version "*) ;;
+              *)
+                echo "Unexpected version output from $exe: $out" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+      - name: Stage release assets
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $tag = $env:TAG
+          $release = Join-Path "dist" "release"
+          $bundle = Join-Path "dist" "bundle"
+          if (Test-Path $release) { Remove-Item -Recurse -Force $release }
+          if (Test-Path $bundle) { Remove-Item -Recurse -Force $bundle }
+          New-Item -ItemType Directory -Force -Path $release, $bundle | Out-Null
+          Copy-Item "dist/app/single/qfs.exe" (Join-Path $release "qfs-$tag-single.exe") -Force
+          Copy-Item "dist/app/normal/qfs/*" $bundle -Recurse -Force
+          foreach ($name in @("LICENSE", "NOTICE", "README.md", "README.zh-CN.md")) {
+            if (Test-Path $name) { Copy-Item $name $bundle -Force }
+          }
+          Compress-Archive -Path (Join-Path $bundle "*") -DestinationPath (Join-Path $release "qfs-$tag-win64.zip") -Force
+          Copy-Item "dist/python/*" $release -Force
+          Get-ChildItem $release | Select-Object Name, Length
+
+      - name: Generate and verify checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/python.exe tools/release.py checksums --dist dist/release --write
+          .venv/Scripts/python.exe tools/release.py checksums --dist dist/release --check
+
+      - name: Prepare release body
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $tag = $env:TAG
+          $notes = Join-Path ".github/release-notes" "$tag.md"
+          if (Test-Path $notes) {
+            $body = Get-Content -Raw -Encoding UTF8 $notes
+          } else {
+            $body = "# qfs $tag`n`nAutomated release build for ``$tag``.`n"
+          }
+          $tags = @(git tag --list --sort=-v:refname)
+          $idx = [Array]::IndexOf($tags, $tag)
+          $prev = if ($idx -ge 0 -and ($idx + 1) -lt $tags.Count) { $tags[$idx + 1] } else { $null }
+          if ($prev) {
+            $line = "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$prev...$tag"
+            if ($body -match '(?m)^Package:') {
+              $body = [regex]::Replace($body, '(?m)^(Package:.*)$', "`$1`n`n$line", 1)
+            } else {
+              $body = $body.TrimEnd() + "`n`n$line`n"
+            }
+          }
+          $out = Join-Path $env:RUNNER_TEMP "release-body.md"
+          [System.IO.File]::WriteAllText($out, $body, [System.Text.UTF8Encoding]::new($false))
+          "RELEASE_BODY=$out" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: qfs ${{ steps.meta.outputs.tag }}
+          body_path: ${{ env.RELEASE_BODY }}
+          files: dist/release/*
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+          fail_on_unmatched_files: true
+          generate_release_notes: false
