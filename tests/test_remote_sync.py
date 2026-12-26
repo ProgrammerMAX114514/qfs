@@ -34,6 +34,7 @@ from qfs.net.client import (
 )
 from qfs.net.execution import AgentExecution
 from qfs.net.execution_client import RemoteExecution
+from qfs.net.limits import NetLimits
 from qfs.net.pairing import pair_with_agent
 from qfs.net.permissions import RootMode
 from qfs.net.server import AgentServer
@@ -54,6 +55,7 @@ class RemoteEnv:
         *,
         checkpoint_bytes: int = 8,
         checkpoint_seconds: float = 0.05,
+        limits: NetLimits | None = None,
     ) -> None:
         self.root = tmp_path
         self.root.mkdir(parents=True, exist_ok=True)
@@ -74,6 +76,7 @@ class RemoteEnv:
             port=0,
             checkpoint_bytes=checkpoint_bytes,
             checkpoint_seconds=checkpoint_seconds,
+            limits=limits,
         )
         _host, self.port = self.server.bind()
         self.server.start_background()

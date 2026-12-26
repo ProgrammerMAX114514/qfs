@@ -20,9 +20,10 @@ import ipaddress
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from qfs.net.limits import NetLimits
 
@@ -65,6 +66,8 @@ class Connection:
     client_id: str | None = None
     features: frozenset[str] = field(default_factory=frozenset)
     trust_token: str | None = None
+    transport: Any = None
+    last_heartbeat: float = 0.0
     busy: int = 0
     cancel_event: threading.Event = field(default_factory=threading.Event)
     closed: bool = False
@@ -162,6 +165,50 @@ class ConnectionRegistry:
             if self._connections.get(record.conn_id) is record:
                 record.last_activity = self._clock()
 
+    def set_features(
+        self, record: Connection, features: Iterable[str]
+    ) -> None:
+        with self._lock:
+            if self._connections.get(record.conn_id) is record:
+                record.features = frozenset(features)
+                record.last_heartbeat = self._clock()
+
+    def set_transport(self, record: Connection, transport: Any) -> None:
+        with self._lock:
+            if self._connections.get(record.conn_id) is record:
+                record.transport = transport
+
+    def due_heartbeats(
+        self,
+        now: float,
+        interval: float,
+        *,
+        required_feature: str,
+    ) -> tuple[Connection, ...]:
+        due: list[Connection] = []
+        with self._lock:
+            for record in self._connections.values():
+                if (
+                    record.closed
+                    or record.transport is None
+                    or required_feature not in record.features
+                ):
+                    continue
+                if now - record.last_heartbeat >= interval:
+                    record.last_heartbeat = now
+                    due.append(record)
+        return tuple(due)
+
+    def close_connection(self, record: Connection) -> bool:
+        with self._lock:
+            current = self._connections.pop(record.conn_id, None)
+            if current is None:
+                return False
+            record.closed = True
+            record.cancel_event.set()
+        close_socket(current.sock)
+        return True
+
     @contextmanager
     def busy(self, record: Connection):
         with self._lock:
@@ -199,6 +246,7 @@ class ConnectionRegistry:
         self,
         *,
         session_idle: float,
+        exec_idle: float,
         handshake: float,
         now: float | None = None,
     ) -> int:
@@ -215,6 +263,12 @@ class ConnectionRegistry:
                     record.stage == "session"
                     and record.busy == 0
                     and idle >= session_idle
+                ):
+                    to_close.append(record)
+                elif (
+                    record.stage == "execution"
+                    and record.busy == 0
+                    and idle >= exec_idle
                 ):
                     to_close.append(record)
             for record in to_close:

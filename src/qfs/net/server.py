@@ -60,7 +60,7 @@ from qfs.net.pairing import (
     server_pair_handshake,
 )
 from qfs.net.permissions import RootMode, mode_allows
-from qfs.net.protocol import FrameType, pack_envelope, unpack_envelope
+from qfs.net.protocol import FrameType, Message, pack_envelope, unpack_envelope
 from qfs.net.transport import (
     ALPN_PAIR,
     ALPN_SESSION,
@@ -70,6 +70,20 @@ from qfs.net.transport import (
 )
 from qfs.portable import encode_snapshot, from_hash_snapshot
 from qfs.tables import load_snapshot, table_exists
+
+HEARTBEAT_FEATURE = "heartbeat_v1"
+CLIENT_HEARTBEAT_FEATURE = "client_heartbeat_v1"
+SUPPORTED_FEATURES = (HEARTBEAT_FEATURE, CLIENT_HEARTBEAT_FEATURE)
+
+
+def _is_heartbeat_message(message: Message) -> bool:
+    if message.stream_id != 0:
+        return False
+    try:
+        header, body = unpack_envelope(message.payload)
+    except ProtocolError:
+        return False
+    return not body and header.get("type") == "heartbeat"
 
 
 def _require_mode(
@@ -306,8 +320,29 @@ class AgentServer:
         while not self._stop.wait(interval):
             self._registry.close_idle(
                 session_idle=self.limits.session_idle,
+                exec_idle=self.limits.exec_idle,
                 handshake=self.limits.handshake,
             )
+            self._send_due_heartbeats()
+
+    def _send_due_heartbeats(self) -> None:
+        due = self._registry.due_heartbeats(
+            time.monotonic(),
+            self.limits.heartbeat,
+            required_feature=HEARTBEAT_FEATURE,
+        )
+        for record in due:
+            transport = record.transport
+            if transport is None:
+                continue
+            try:
+                transport.send_message(
+                    FrameType.CONTROL,
+                    0,
+                    pack_envelope({"type": "heartbeat"}),
+                )
+            except (RemoteError, OSError):
+                self._registry.close_connection(record)
 
     def start_background(self) -> threading.Thread:
         self.bind()
@@ -511,6 +546,7 @@ class AgentServer:
                     pass
                 return
             record.client_id = client_id
+            self._registry.set_transport(record, transport)
             self._registry.touch(record)
             tls.settimeout(None)
             self._serve_session(transport, client_id, record=record)
@@ -541,6 +577,15 @@ class AgentServer:
                 self._registry.touch(record)
             if message.ftype is FrameType.CANCEL:
                 continue
+            if message.ftype is FrameType.CONTROL:
+                if (
+                    record is not None
+                    and CLIENT_HEARTBEAT_FEATURE in record.features
+                    and _is_heartbeat_message(message)
+                ):
+                    continue
+                self._send_error(transport, message.stream_id, "invalid_request")
+                continue
             if message.ftype is not FrameType.REQUEST:
                 self._send_error(transport, message.stream_id, "invalid_request")
                 continue
@@ -557,6 +602,49 @@ class AgentServer:
                 self._send_error(
                     transport, message.stream_id, "invalid_request"
                 )
+                continue
+            if op == "capabilities":
+                if body:
+                    self._send_error(
+                        transport, message.stream_id, "invalid_request"
+                    )
+                    continue
+                raw_features = params.get("client_features", [])
+                if (
+                    not isinstance(raw_features, list)
+                    or len(raw_features) > 16
+                    or not all(
+                        isinstance(item, str) and len(item) <= 64
+                        for item in raw_features
+                    )
+                ):
+                    self._send_error(
+                        transport, message.stream_id, "invalid_request"
+                    )
+                    continue
+                if record is not None:
+                    self._registry.set_features(
+                        record,
+                        [
+                            item
+                            for item in raw_features
+                            if item in SUPPORTED_FEATURES
+                        ],
+                    )
+                try:
+                    transport.send_message(
+                        FrameType.RESPONSE,
+                        message.stream_id,
+                        pack_envelope(
+                            {
+                                "ok": True,
+                                "protocol": 1,
+                                "features": list(SUPPORTED_FEATURES),
+                            }
+                        ),
+                    )
+                except RemoteError:
+                    return
                 continue
             if op == "exec_begin":
                 alias_hint = (
@@ -581,6 +669,11 @@ class AgentServer:
                             client_id=client_id,
                             params=params,
                             body=body,
+                            cancel_event=(
+                                record.cancel_event
+                                if record is not None
+                                else None
+                            ),
                         )
                 except RemoteError as exc:
                     code = exc.code or "internal_error"
@@ -630,13 +723,9 @@ class AgentServer:
                 except RemoteError:
                     execution.close()
                     return
-                busy = (
-                    self._registry.busy(record)
-                    if record is not None
-                    else nullcontext()
-                )
-                with busy:
-                    serve_execution(self, transport, execution)
+                if record is not None:
+                    self._registry.set_stage(record, "execution")
+                serve_execution(self, transport, execution, record=record)
                 return
             if body:
                 self._send_error(
