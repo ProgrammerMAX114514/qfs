@@ -65,6 +65,10 @@ def _write_minimal_repo(
     )
     _write(
         root / "README.md",
+        f"# qfs\n\nCurrent version: **{tag}** (canonical version `{version}`, test)\n",
+    )
+    _write(
+        root / "README.zh-CN.md",
         f"# qfs\n\n当前版本：**{tag}**（标准版本号 `{version}`，测试）\n",
     )
     _write(
@@ -100,6 +104,10 @@ def _write_prepare_repo(root: Path) -> None:
     )
     _write(
         root / "README.md",
+        f"# qfs\n\nCurrent version: **{tag}** (canonical version `{version}`, test)\n",
+    )
+    _write(
+        root / "README.zh-CN.md",
         f"# qfs\n\n当前版本：**{tag}**（标准版本号 `{version}`，测试）\n",
     )
     _write(
@@ -292,6 +300,53 @@ def test_prepare_release_migrates_and_generates_notes(tmp_path, capsys) -> None:
     )
     assert code == 1
     assert "tag 与当前版本不一致" in capsys.readouterr().err
+
+
+def test_prepare_release_updates_compare_link_definitions(tmp_path) -> None:
+    _write_prepare_repo(tmp_path)
+    en_path = tmp_path / "CHANGELOG.md"
+    zh_path = tmp_path / "CHANGELOG.zh-CN.md"
+    links = (
+        "\n[Unreleased]: https://github.com/Example/qfs/compare/0.1.0-beta...HEAD\n"
+        "[0.1.0-beta]: https://github.com/Example/qfs/releases/tag/0.1.0-beta\n"
+    )
+    for path in (en_path, zh_path):
+        path.write_text(
+            path.read_text(encoding="utf-8").rstrip() + "\n" + links,
+            encoding="utf-8",
+        )
+    release_tool.prepare_release(
+        tmp_path, "0.2.0-beta", date_str="2026-12-25"
+    )
+    for path in (en_path, zh_path):
+        text = path.read_text(encoding="utf-8")
+        assert (
+            "[Unreleased]: https://github.com/Example/qfs/compare/0.2.0-beta...HEAD"
+            in text
+        )
+        assert (
+            "[0.2.0-beta]: https://github.com/Example/qfs/compare/0.1.0-beta...0.2.0-beta"
+            in text
+        )
+        assert text.count("[0.2.0-beta]:") == 1
+        assert (
+            "[0.1.0-beta]: https://github.com/Example/qfs/releases/tag/0.1.0-beta"
+            in text
+        )
+    en_doc = parse_changelog(en_path.read_text(encoding="utf-8"), language="en")
+    assert [section.tag for section in en_doc.releases] == [
+        "0.2.0-beta",
+        "0.1.0-beta",
+    ]
+    first_release = release_tool._update_changelog_links(
+        "[Unreleased]: https://github.com/Example/qfs/compare/0.1.0-beta...HEAD\n",
+        tag="0.2.0-beta",
+        previous_tag=None,
+    )
+    assert (
+        "[0.2.0-beta]: https://github.com/Example/qfs/releases/tag/0.2.0-beta"
+        in first_release
+    )
 
 
 def test_prepare_release_rejects_empty_unreleased(tmp_path) -> None:

@@ -10,3 +10,8 @@ build/
 *.egg-info/
 .coverage
 htmlcov/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log

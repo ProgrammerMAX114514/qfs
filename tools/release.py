@@ -22,6 +22,7 @@ import ast
 import datetime as _dt
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -476,6 +477,34 @@ def _release_note_skeleton(tag: str, canonical: str, date_str: str) -> dict[str,
     }
 
 
+_UNRELEASED_LINK_RE = re.compile(r"^\[Unreleased\]:\s*(\S+)\s*$")
+
+
+def _update_changelog_links(
+    text: str, *, tag: str, previous_tag: str | None
+) -> str:
+    """Maintain trailing Keep a Changelog compare-link definitions."""
+    lines = text.splitlines()
+    for index, raw in enumerate(lines):
+        match = _UNRELEASED_LINK_RE.match(raw.strip())
+        if match is None:
+            continue
+        url = match.group(1)
+        if "/compare/" not in url:
+            return text
+        base = url.rsplit("/compare/", 1)[0]
+        lines[index] = f"[Unreleased]: {base}/compare/{tag}...HEAD"
+        label = f"[{tag}]:"
+        if not any(line.strip().startswith(label) for line in lines):
+            if previous_tag:
+                entry = f"[{tag}]: {base}/compare/{previous_tag}...{tag}"
+            else:
+                entry = f"[{tag}]: {base}/releases/tag/{tag}"
+            lines.insert(index + 1, entry)
+        return "\n".join(lines).rstrip() + "\n"
+    return text
+
+
 def _prepare_changelog_text(
     text: str, *, language: str, tag: str, date_str: str
 ) -> str:
@@ -517,6 +546,10 @@ def _prepare_changelog_text(
         + post
     )
     new_text = "\n".join(new_lines).rstrip() + "\n"
+    previous_tag = doc.releases[0].tag if doc.releases else None
+    new_text = _update_changelog_links(
+        new_text, tag=tag, previous_tag=previous_tag
+    )
     try:
         new_doc = parse_changelog(new_text, language=language)
     except ValueError as exc:

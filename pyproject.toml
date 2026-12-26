@@ -1,10 +1,29 @@
 [project]
 name = "qfs"
 dynamic = ["version"]
-description = "QuickFileSync - 基于 BLAKE3 内容哈希的本地增量文件同步工具"
+description = "QuickFileSync: a fast incremental file sync tool based on BLAKE3 content hashing"
+authors = [{ name = "ProgrammerMAX" }]
+keywords = [
+    "file-sync",
+    "incremental-sync",
+    "blake3",
+    "backup",
+    "windows",
+    "cli",
+    "tls",
+    "encryption",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+]
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.15"
 dependencies = [
     "blake3>=1.0.12",
@@ -17,6 +36,12 @@ dependencies = [
 
 [project.scripts]
 qfs = "qfs.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ProgrammerMAX114514/qfs"
+Repository = "https://github.com/ProgrammerMAX114514/qfs"
+Issues = "https://github.com/ProgrammerMAX114514/qfs/issues"
+Changelog = "https://github.com/ProgrammerMAX114514/qfs/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

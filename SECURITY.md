@@ -1,23 +1,63 @@
+# Security Policy
+
+## Supported versions
+
+| Release line | Canonical version | Status |
+| --- | --- | --- |
+| `0.1.0-beta.2` | `0.1.0b2` | Current release line; receives security fixes |
+| `0.1.0-beta.1` | `0.1.0b1` | Superseded by `0.1.0-beta.2`; reference only |
+| `0.1.0-beta` | `0.1.0b0` | Historical reference only |
+
+During the beta phase only the current release line (`0.x`) receives security fixes; from `1.0.0` onward the supported-version table follows SemVer.
+
+## Reporting a vulnerability
+
+Report vulnerabilities privately through **GitHub Security Advisories**:
+
+<https://github.com/ProgrammerMAX114514/qfs/security/advisories/new>
+
+Do **not** open a public issue for a suspected vulnerability, and do not include private keys, pairing codes, or unsanitized file contents in public channels. We aim to acknowledge reports as soon as possible and will publish an advisory after a fix ships.
+
+Please include: affected version (`qfs --version` output), reproduction steps or a proof of concept, impact, whether remote agent/pairing/permissions/offline snapshots are involved, and sanitized logs or audit excerpts.
+
+## Security boundary summary
+
+- Remote connections use TLS 1.3 with mutual certificate authentication; first-time pairing binds certificate fingerprints through a one-time code and SPAKE2.
+- Remote roots are authorized as `ro` / `rw` / `full`; destructive operations require sender confirmation and are recorded in the audit log.
+- Portable snapshots and offline `.qfsnap` files are signed for integrity and origin only; **file names and paths are not encrypted**. Distribute them over trusted channels and compare device fingerprints manually.
+- Device private keys, certificates, and trust state live in per-user private state directories (`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`); they are never written to session files or general logs.
+- The agent is a foreground process with no auto-discovery, no periodic heartbeats, and no automatic reconnect. Do not expose the listening port to untrusted networks.
+- `--delete`, `--force`, and especially `--no-quarantine` are destructive; verify the plan and target root before running, and keep backups of important destination data.
+
+---
+
 # 安全策略
 
 ## 受支持的版本
 
 | 版本线 | 标准版本号 | 状态 |
 | --- | --- | --- |
-| `0.1.0-beta.1` | `0.1.0b1` | 当前版本线，接收安全修复 |
-| `0.1.0-beta` | `0.1.0b0` | 已被 `0.1.0-beta.1` 取代，仅历史参考 |
+| `0.1.0-beta.2` | `0.1.0b2` | 当前版本线，接收安全修复 |
+| `0.1.0-beta.1` | `0.1.0b1` | 已被 `0.1.0-beta.2` 取代，仅参考 |
+| `0.1.0-beta` | `0.1.0b0` | 仅历史参考 |
 
 Beta 阶段仅当前版本线（`0.x`）提供安全修复；`1.0.0` 起按 SemVer 维护受支持版本表。
 
 ## 漏洞报告
 
-当前项目尚未开放公开仓库与漏洞报告渠道。在建立 GitHub Public 仓库后，将启用 GitHub Security Advisories 并补充真实联系方式；在此之前，请勿公开披露未修复的漏洞，先通过你使用的私密渠道联系维护者。
+请通过 **GitHub Security Advisories** 私密报告漏洞：
 
-报告时建议包含：受影响版本（`qfs --version` 输出）、复现步骤、影响范围、是否涉及远端 agent/配对/权限/离线快照等模块，以及可脱敏的日志或审计片段。请勿在报告中附带私钥、配对码或完整敏感文件路径。
+<https://github.com/ProgrammerMAX114514/qfs/security/advisories/new>
+
+**不要**为疑似漏洞创建公开 issue，也不要在公开渠道附带私钥、配对码或未脱敏的文件内容。我们会尽快确认报告，并在修复发布后公开安全公告。
+
+报告时建议包含：受影响版本（`qfs --version` 输出）、复现步骤或 PoC、影响范围、是否涉及远端 agent/配对/权限/离线快照等模块，以及已脱敏的日志或审计片段。
 
 ## 安全边界摘要
 
 - 远端连接使用 TLS 1.3 双向证书认证；首次配对通过一次性配对码与 SPAKE2 绑定证书指纹。
 - 远端根目录按 `ro` / `rw` / `full` 分级授权，破坏性操作需发送端确认并记录审计日志。
-- 可移植快照与离线 `.qfsnap` 仅对完整性和来源签名，**不加密文件名或路径**；请通过可信渠道分发并人工核对设备指纹。
-- 设备私钥、证书与信任状态位于用户隔离状态目录；不会写入会话文件或通用日志。
+- 可移植快照与离线 `.qfsnap` 仅对完整性/来源签名，**不加密文件名或路径**；请通过可信渠道分发并人工核对设备指纹。
+- 设备私钥、证书与信任状态位于用户隔离状态目录（`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`）；不会写入会话文件或通用日志。
+- agent 为前台进程，无自动发现、无周期心跳、无自动重连；不要把监听端口暴露到不可信网络。
+- `--delete`、`--force`，尤其是 `--no-quarantine` 属于破坏性操作；执行前请核对计划与目标根，并为重要目标数据保留备份。

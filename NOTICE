@@ -1,0 +1,29 @@
+qfs (QuickFileSync)
+Copyright 2026 ProgrammerMAX
+
+This product includes software developed by ProgrammerMAX and is licensed
+under the Apache License, Version 2.0 (see LICENSE).
+
+AI-assisted development disclosure
+----------------------------------
+Portions of qfs, its tests, tools, and documentation were produced with
+AI-assisted development tools under human review and control. AI-generated
+code and text are provided "AS IS", without warranty of any kind, and remain
+subject to the Apache License, Version 2.0.
+
+Data-safety and operational caveats
+-----------------------------------
+- qfs is beta software. Verify plans with `qfs plan` or `--dry-run` and keep
+  backups before synchronizing important data.
+- Destructive options (`--delete`, `--force`, and especially `--no-quarantine`)
+  can permanently remove destination files or directories. `--no-quarantine`
+  does not keep a quarantine copy.
+- The remote agent can read and, depending on root permissions and sync
+  options, modify or delete files under its configured roots. Bind it only on
+  trusted networks and grant the minimum permission (`ro`, `rw`, `full`).
+- Signed offline `.qfsnap` snapshots prove origin and integrity only; they do
+  not encrypt file names or paths. Transfer them over trusted channels and
+  compare device fingerprints manually.
+- Source files should not change while hashing or transferring; qfs skips or
+  reports files that change and never overwrites a changed destination file
+  implicitly.
