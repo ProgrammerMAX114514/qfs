@@ -6,7 +6,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- Release asset staging copies only the wheel and sdist from `dist/python`, so uv's generated `.gitignore` is no longer uploaded as a release asset.
+- The untrusted-client TLS rejection test now accepts a connection reset during either the first send or the receive on Windows loopback.
 
 ## [0.1.0-beta.2] - 2026-12-26
 

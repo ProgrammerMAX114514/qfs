@@ -139,7 +139,8 @@ jobs:
             if (Test-Path $name) { Copy-Item $name $bundle -Force }
           }
           Compress-Archive -Path (Join-Path $bundle "*") -DestinationPath (Join-Path $release "qfs-$tag-win64.zip") -Force
-          Copy-Item "dist/python/*" $release -Force
+          Copy-Item "dist/python/qfs-*.whl" $release -Force
+          Copy-Item "dist/python/qfs-*.tar.gz" $release -Force
           Get-ChildItem $release | Select-Object Name, Length
 
       - name: Generate and verify checksums

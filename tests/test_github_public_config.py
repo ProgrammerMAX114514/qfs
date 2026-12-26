@@ -119,6 +119,8 @@ def test_release_workflow_contract() -> None:
         "tools/build.py --dist-dir dist/app",
         "dist/app/single/qfs.exe",
         "dist/app/normal/qfs/qfs.exe",
+        'Copy-Item "dist/python/qfs-*.whl" $release -Force',
+        'Copy-Item "dist/python/qfs-*.tar.gz" $release -Force',
         "tools/release.py checksums --dist dist/release --write",
         "tools/release.py checksums --dist dist/release --check",
         ".github/release-notes",
@@ -131,6 +133,7 @@ def test_release_workflow_contract() -> None:
     ):
         assert needle in text, needle
     assert "cygpath -w" not in text
+    assert 'Copy-Item "dist/python/*"' not in text
     assert "pypi" not in text.lower()
     assert "twine" not in text.lower()
 

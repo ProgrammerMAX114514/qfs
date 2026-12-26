@@ -440,12 +440,15 @@ def test_remote_unpaired_and_wrong_code_and_tls_rejection(
 
         transport = MessageTransport(tls)
         try:
-            transport.send_message(
-                FrameType.REQUEST,
-                1,
-                pack_envelope({"op": "roots_list", "params": {}}),
-            )
+            # TLS rejection may surface as a reset during the first send or
+            # during the receive depending on scheduling; either way the
+            # unpaired request must never complete successfully.
             with pytest.raises(RemoteError):
+                transport.send_message(
+                    FrameType.REQUEST,
+                    1,
+                    pack_envelope({"op": "roots_list", "params": {}}),
+                )
                 transport.recv_message()
         finally:
             transport.close()
