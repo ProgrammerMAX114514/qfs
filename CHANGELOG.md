@@ -2,11 +2,26 @@
 
 All notable changes to qfs are documented in this file.
 
-This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses PEP 440 canonical versions in package metadata (`0.1.0b1`) together with Git release tags such as `0.1.0-beta.1`.
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses PEP 440 canonical versions in package metadata (`0.1.0b2`) together with Git release tags such as `0.1.0-beta.2`.
 
 ## [Unreleased]
 
 Nothing yet.
+
+## [0.1.0-beta.2] - 2026-12-26
+
+### Added
+
+- Unified maintenance entry point `python -m tools` with `build`, `release`, `demo` (alias `make-demo-tree`), and `devtool`, keeping direct script invocation compatible.
+- Repository maintenance tool `tools/devtool.py`: repository status, merged-branch listing and safe pruning, read-only text hygiene checks, commit signature-header inspection, and GPG health checks.
+- Demo tree scenarios (`pager`, `wizard`, `resume`) with reproducible seeds, marker files, and marker-checked `--clean` cleanup.
+- Release tooling extras: `verify --dist` checks wheel/sdist metadata versions, and `checksums` writes or verifies `SHA256SUMS.txt`.
+- Public repository documentation and automation: English README with a Chinese translation, bilingual CONTRIBUTING/SECURITY, NOTICE, AGENTS.md, dual-account review workflow, issue/PR templates, CODEOWNERS, GPG public key, and GitHub Actions CI and Release workflows.
+- Metadata and community files: project URLs, authors, keywords, classifiers, `.gitattributes` line-ending rules, and additional Git ignore patterns.
+
+### Changed
+
+- Release documentation guards validate both English and Chinese README version lines, and `tools/release.py prepare` maintains trailing changelog compare-link definitions during migration.
 
 ## [0.1.0-beta.1] - 2026-12-25
 
@@ -42,3 +57,8 @@ Nothing yet.
 
 - Fixed PageDown/VT key handling in the plan pager and type-conflict quarantine scheduling in local sync.
 - Fixed Windows foreground agent not exiting on Ctrl+C (msvcrt `\x03`) and binary private-state writes adding line-ending bytes on Windows.
+
+[Unreleased]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.2...HEAD
+[0.1.0-beta.2]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.1...0.1.0-beta.2
+[0.1.0-beta.1]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta...0.1.0-beta.1
+[0.1.0-beta]: https://github.com/ProgrammerMAX114514/qfs/releases/tag/0.1.0-beta

@@ -1,99 +1,109 @@
-# qfs（QuickFileSync）
+# qfs (QuickFileSync)
 
-基于 BLAKE3 内容摘要的快速增量文件同步工具。以 `src` 为准，只传输缺失或内容不同的文件；默认只新增和覆盖，不删除目标端多余文件。支持本地路径同步，以及通过 qfs 代理进行的跨设备加密同步（两端各自本地哈希，经单条 TLS 1.3 连接流式推送差异文件，支持远端删除、隔离、断点续传与 32 MiB 检查点）。
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/ProgrammerMAX114514/qfs/actions/workflows/ci.yml/badge.svg)](https://github.com/ProgrammerMAX114514/qfs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ProgrammerMAX114514/qfs?include_prereleases&sort=semver)](https://github.com/ProgrammerMAX114514/qfs/releases)
 
-项目采用 **Apache License 2.0**，全文见 [LICENSE](LICENSE)。
+English | [简体中文](README.zh-CN.md)
 
-当前版本：**0.1.0-beta.1**（标准版本号 `0.1.0b1`，`qfs --version` 输出 `qfs 0.1.0b1`，Git 仓库内附加短哈希与脏状态）。
+A fast incremental file synchronization tool built on BLAKE3 content digests. `src` is authoritative: only missing or different files are transferred, and by default only additions and overwrites happen; extra destination files are kept. It supports local path sync as well as cross-device encrypted sync through a qfs agent: both sides hash their own trees locally, exchange portable hash snapshots over one TLS 1.3 connection, and stream only differing files, with remote deletion, quarantine, resumable transfer, and 32 MiB checkpoints.
 
-## 环境与安装
+The project is licensed under the **Apache License 2.0**; see [LICENSE](LICENSE). See [NOTICE](NOTICE) for the copyright notice, the AI-assisted development disclosure, and data-safety caveats.
 
-- 使用项目自带的 `.venv`（Python 3.15）和 `uv`，不污染系统 Python。
-- 运行依赖：`blake3`、`pathspec`、`rich`、`textual`、`cryptography`、`spake2`；测试依赖：`pytest`；构建依赖组 `build`：`pyinstaller==6.22.3`（仅构建免 Python 产物时使用）。元数据快照压缩使用 Python 3.15 标准库 `compression.zstd`，不新增第三方压缩依赖，也不对文件内容做传输压缩。
+Current version: **0.1.0-beta.2** (canonical version `0.1.0b2`; `qfs --version` prints `qfs 0.1.0b2`, plus a short Git hash and dirty marker inside a Git checkout).
+
+## Requirements and installation
+
+- Use the repository's `.venv` (Python 3.15) and `uv`; do not pollute the system Python.
+- Runtime dependencies: `blake3`, `pathspec`, `rich`, `textual`, `cryptography`, `spake2`. Tests need `pytest`; the `build` dependency group pins `pyinstaller==6.22.3` for standalone executable builds only. Metadata snapshot compression uses the Python 3.15 standard library `compression.zstd`: no extra compression dependency, and file contents are never compressed in transit.
 
 ```powershell
 uv sync --all-groups
 uv run qfs --help
 ```
 
-也可以使用 `.venv\Scripts\qfs.exe` 或 `uv run python -m qfs`。
+You can also run `.venv\Scripts\qfs.exe` or `uv run python -m qfs`.
 
-## 构建可执行产物
+## Building standalone executables
 
-固化脚本 `tools/build.py` 使用隔离虚拟环境与 PyInstaller 构建**免 Python 单文件版与普通目录版**，产物内嵌 Python 运行时和全部依赖，目标机器只需操作系统运行时：
+The maintained `tools/build.py` script uses an isolated virtual environment and PyInstaller to build **a single-file executable and a normal directory distribution** that embed the Python runtime and all dependencies; target machines only need the OS runtime:
 
 ```powershell
 uv run python tools/build.py
 ```
 
-默认同时生成：
+By default it produces:
 
-| 版本 | 产物路径 | 说明 |
+| Variant | Artifact | Notes |
 | --- | --- | --- |
-| 单文件版 | `dist\single\qfs.exe` | 单文件分发；运行时自动解包到 `%TEMP%` 再启动，可用 `TEMP`/`TMP` 控制解包临时目录 |
-| 普通版 | `dist\normal\qfs\qfs.exe` 及同目录 `_internal\` | 目录版（onedir）：直接加载同目录依赖，启动更快、无运行时解包；须整体分发该目录 |
+| Single file | `dist\single\qfs.exe` | One-file distribution; extracts to `%TEMP%` at startup and runs there; use `TEMP`/`TMP` to control the extraction directory |
+| Normal | `dist\normal\qfs\qfs.exe` plus `_internal\` | onedir build: loads dependencies from the same directory, starts faster, no runtime extraction; ship the whole directory |
 
-构建流程与约定：
+Build workflow and conventions:
 
-- 不修改项目 `.venv`：脚本通过 `uv` 在 `.workbuddy\build-venv` 创建隔离构建环境（标记文件保护，拒绝覆盖非本脚本创建的虚拟环境），安装项目可编辑包与 `pyproject.toml` 的 `build` 依赖组后调用 `python -m PyInstaller`。
-- PyInstaller 工作/规范文件位于 `.workbuddy\build-work\<variant>`，构建前清理对应的 `dist\single` 或 `dist\normal`；产物输出目录与工作目录有路径安全校验，不会清理仓库根目录、主目录或当前目录。
-- 构建完成后，脚本用移除 `PYTHONPATH`/`PYTHONHOME`/`QFS_*` 且仅保留系统 `PATH` 的环境分别运行两个产物的 `--version` 与 `--help` 做冒烟验证（`--no-verify` 可跳过），并输出产物大小与 SHA-256。
-- 默认成功后删除临时构建环境与工作目录；失败时保留并提示路径便于排查。重复构建可加 `--reuse-env` 复用 `.workbuddy\build-venv`；`--keep-work` 保留 PyInstaller 工作目录。
-- 常用选项：`--variant all|single|normal`、`--dist-dir DIR`、`--work-dir DIR`、`--build-env DIR`、`--reuse-env`、`--no-clean`、`--keep-work`、`--no-verify`、`--uv PATH`。
-- 产物仅在当前平台原生可执行（当前验收为 Windows x64）；`dist/`、`.workbuddy/` 已被 Git 忽略，不提交产物。首次构建需联网或已有 `uv` 缓存；PyInstaller 关于系统 DLL（如 `pdh.dll`、`bcrypt.dll`、`ntdll.dll`）的未解析提示属于常规排除，以隔离冒烟验证结果为准。
+- The project `.venv` is never modified: the script uses `uv` to create an isolated build environment under `.workbuddy\build-venv` (protected by a marker file; refuses to overwrite virtual environments not created by this script), installs the project as an editable package plus the `build` dependency group from `pyproject.toml`, and invokes `python -m PyInstaller`.
+- PyInstaller work/spec files live under `.workbuddy\build-work\<variant>`; the matching `dist\single` or `dist\normal` is cleaned before building. Both the output directory and the work directory have path-safety checks and will never clean the repository root, the home directory, or the current directory.
+- After building, the script runs `--version` and `--help` for both artifacts in an environment with `PYTHONPATH`/`PYTHONHOME`/`QFS_*` removed and only the system `PATH` kept (skip with `--no-verify`), and prints artifact sizes and SHA-256 digests.
+- On success the temporary build environment and work directory are removed by default; on failure they are kept with path hints for troubleshooting. Re-run with `--reuse-env` to reuse `.workbuddy\build-venv`; `--keep-work` keeps the PyInstaller work directory.
+- Common options: `--variant all|single|normal`, `--dist-dir DIR`, `--work-dir DIR`, `--build-env DIR`, `--reuse-env`, `--no-clean`, `--keep-work`, `--no-verify`, `--uv PATH`.
+- Artifacts are native to the build platform only (currently validated on Windows x64); `dist/` and `.workbuddy/` are git-ignored and artifacts are not committed. The first build needs network access or a warm `uv` cache; PyInstaller warnings about unresolved system DLLs (such as `pdh.dll`, `bcrypt.dll`, `ntdll.dll`) are normal exclusions—treat the isolated smoke check as authoritative.
 
-## 版本与发布
+## Versioning and releases
 
-- **单一版本源**：`src/qfs/__init__.py` 的 `__version__` 是产品版本的唯一事实源；`pyproject.toml` 使用 hatchling 动态读取，不保留静态 `version`。
-- **版本形式与 tag 映射**：源码/包元数据/锁文件使用 PEP 440 规范形式，Git tag 无 `v` 前缀；`0.1.0b0` 对应 `0.1.0-beta`，`0.1.0bN` 对应 `0.1.0-beta.N`，`0.2.0rc1` 对应 `0.2.0-rc.1`，稳定版直接使用 `X.Y.Z`。映射由 `src/qfs/versioning.py` 统一提供。
-- **`qfs --version`**：在 Git 仓库内显示为 `qfs 0.1.0b1 (git <短哈希>)`；有未提交改动时追加 `-dirty` 显示为 `(git <短哈希>-dirty)`。无 `.git` 或 git 不可用时仅显示 `qfs 0.1.0b1`，不受 `--lang` 影响。
-- **日志与发布说明**：`CHANGELOG.md`（英文）与 `CHANGELOG.zh-CN.md`（中文）遵循 Keep a Changelog 并同步维护 `[Unreleased]`；每个发布版本在 `.github/release-notes/<tag>.md` 与 `<tag>.zh-CN.md` 提供双语发布说明。
-- **规范与流程文档**：分支/提交/版本政策与兼容承诺见 `CONTRIBUTING.md`，逐步发布流程见 `docs/release-checklist.md`，受支持版本与漏洞报告边界见 `SECURITY.md`；当前发布约定为每次行为变更在同一次合并前补齐中英 `[Unreleased]` 条目，发布时才提升版本号。
-- **发布工具**（纯标准库，复用 `qfs.versioning`）：
+- **Single version source**: `__version__` in `src/qfs/__init__.py` is the only source of truth for the product version; `pyproject.toml` reads it dynamically through hatchling and carries no static `version`.
+- **Version forms and tag mapping**: source, package metadata, and the lock file use canonical PEP 440 forms, while Git tags carry no `v` prefix; `0.1.0b0` maps to `0.1.0-beta`, `0.1.0bN` maps to `0.1.0-beta.N`, `0.2.0rc1` maps to `0.2.0-rc.1`, and stable releases use `X.Y.Z` directly. The mapping lives in `src/qfs/versioning.py`.
+- **`qfs --version`**: inside a Git checkout it prints `qfs 0.1.0b2 (git <short-hash>)`; with uncommitted changes it appends `-dirty` as `(git <short-hash>-dirty)`. Without `.git` or a usable git executable it degrades to `qfs 0.1.0b2`, unaffected by `--lang`.
+- **Changelogs and release notes**: `CHANGELOG.md` (English) and `CHANGELOG.zh-CN.md` (Chinese) follow Keep a Changelog and maintain `[Unreleased]` together; each released version has bilingual notes in `.github/release-notes/<tag>.md` and `<tag>.zh-CN.md`.
+- **Policy and process documents**: branch/commit/version policy and compatibility commitments are in `CONTRIBUTING.md`, the step-by-step release process is in `docs/release-checklist.md`, supported versions and reporting boundaries are in `SECURITY.md`, the two-account review workflow is in `docs/review-workflow.md`, and AI agent guidance is in `AGENTS.md`. By convention, every behavior change adds English and Chinese `[Unreleased]` entries before merge; the version is bumped only at release time.
+- **Release tooling** (standard library, reusing `qfs.versioning`):
   ```powershell
   python tools/release.py verify
-  python tools/release.py prepare 0.1.0-beta.1 --date 2026-12-25
-  python tools/release.py tag 0.1.0-beta.1
+  python tools/release.py verify --tag 0.1.0-beta.2
+  python tools/release.py verify --dist dist\python
+  python tools/release.py checksums --dist dist\release --write
+  python tools/release.py prepare 0.1.0-beta.2 --date 2026-12-26
+  python tools/release.py tag 0.1.0-beta.2
   ```
-  `verify` 校验版本源、动态配置、双语日志/发布说明、README/SECURITY 一致性，带 `--tag` 时额外校验签名 annotated tag 与干净工作树；`prepare` 迁移 `[Unreleased]` 并生成双语发布说明骨架；`tag` 检查前置条件后创建签名 annotated tag（不自动提交、不自动 push）。
-- **兼容性承诺**：Beta 期允许 `0.x.y-beta` 并在更新日志中标注破坏性变更；自 `1.0.0` 起遵循 SemVer，破坏性变更升 major。SQLite schema、续传格式、网络协议/快照格式等格式版本独立管理，不随产品版本变化。
+  `verify` checks the version source, dynamic metadata, bilingual changelogs and release notes, README and SECURITY consistency; with `--tag` it also verifies the signed annotated tag and a clean work tree; with `--dist` it checks wheel/sdist file names and embedded metadata versions. `checksums` prints, atomically writes, or verifies `SHA256SUMS.txt`. `prepare` migrates `[Unreleased]` into a new version section and scaffolds bilingual release notes; `tag` verifies preconditions and creates a signed annotated tag (it never commits or pushes).
+- **GitHub Actions**: `.github/workflows/ci.yml` runs `release.py verify`, the full pytest suite (with an explicit `QFS_TEST_DIR`), `devtool.py check-text`, and signature-header checks on `windows-latest` for pushes to `main` and pull requests. `.github/workflows/release.yml` runs on version tag pushes and manual dispatch: it verifies the signed tag and version/docs consistency, runs tests, builds wheel/sdist and both PyInstaller variants, writes `SHA256SUMS.txt`, injects the GitHub compare link into the release notes, and publishes a GitHub Release (`prerelease` when the tag contains `-`). Releases are not published to PyPI.
+- **Compatibility promise**: during Beta, `0.x.y-beta` releases may include breaking changes noted in the changelog; from `1.0.0` onward qfs follows SemVer and breaking changes require a major bump. Format versions such as the SQLite schema, resume format, protocol, and snapshot format are managed independently of the product version.
 
-## 命令
+## Commands
 
 ```text
-qfs [全局选项] sync SRC DST_OR_URI [选项]
-qfs [全局选项] hash ROOT_OR_URI --role src|dst [选项]
-qfs [全局选项] plan SRC DST_OR_URI [--delete] [--no-pager]
-qfs [全局选项] wizard [--resume [NAME] | --new]
-qfs [全局选项] agent [--listen HOST:PORT] [--root ALIAS=PATH:MODE]...
-qfs [全局选项] agent config show | config set-listen HOST:PORT
-qfs [全局选项] agent root add ALIAS PATH --mode ro|rw|full
-qfs [全局选项] agent root list | root set-mode ALIAS MODE | root remove ALIAS
-qfs [全局选项] agent peer list | peer revoke ID
-qfs [全局选项] pair qfs://HOST[:PORT] [--name NAME]
-qfs [全局选项] peer list | peer remove SELECTOR
-qfs [全局选项] snapshot export ROOT --role src|dst --output FILE [--valid-for-hours N]
-qfs [全局选项] snapshot import FILE
-qfs [全局选项] snapshot list | snapshot remove REF
+qfs [global options] sync SRC DST_OR_URI [options]
+qfs [global options] hash ROOT_OR_URI --role src|dst [options]
+qfs [global options] plan SRC DST_OR_URI [--delete] [--no-pager]
+qfs [global options] wizard [--resume [NAME] | --new]
+qfs [global options] agent [--listen HOST:PORT] [--root ALIAS=PATH:MODE]...
+qfs [global options] agent config show | config set-listen HOST:PORT
+qfs [global options] agent root add ALIAS PATH --mode ro|rw|full
+qfs [global options] agent root list | root set-mode ALIAS MODE | root remove ALIAS
+qfs [global options] agent peer list | peer revoke ID
+qfs [global options] pair qfs://HOST[:PORT] [--name NAME]
+qfs [global options] peer list | peer remove SELECTOR
+qfs [global options] snapshot export ROOT --role src|dst --output FILE [--valid-for-hours N]
+qfs [global options] snapshot import FILE
+qfs [global options] snapshot list | snapshot remove REF
 ```
 
-远端目标统一写成 `qfs://HOST[:PORT]/ALIAS[/SUBPATH]`（省略端口时为 `7443`）。远端 URI 支持 `hash ROOT`、`plan`/`sync` 的**目标端**；远端 `sync` 支持完整推送、覆盖、镜像删除、冲突处理与断点续传；离线快照以 `snapshot:REF` 在 `qfs plan` 中引用本地导入区条目；本地路径的既有行为完全不变。
+Remote destinations use `qfs://HOST[:PORT]/ALIAS[/SUBPATH]` (port defaults to `7443`). Remote URIs are accepted by `hash ROOT`, and as the **destination** of `plan` and `sync`; remote `sync` supports full push, overwrite, mirror deletion, conflict handling, and resume; offline snapshots are referenced as `snapshot:REF` in `qfs plan`; local path behavior is unchanged.
 
-直接运行 `qfs`（不带任何参数）时：TTY 环境下先打印完整命令帮助，再询问是否进入向导模式（回答 `y`/`yes` 进入，否则正常退出 0）；非 TTY 环境只打印帮助并以 0 退出。
+Running bare `qfs` (no arguments): on a TTY it prints the full command help and then asks whether to enter wizard mode (`y`/`yes` enters; anything else exits with code 0); on a non-TTY it prints the help and exits with 0.
 
-`--color` 与 `--lang` 也可以写在子命令之后。输出统一采用语义配色；终端支持时自动使用真彩色，否则回退 256 色/16 色；遵守 `NO_COLOR` 与 `TERM=dumb`，`--color never` 关闭全部颜色，`--color always` 即使重定向也保留颜色。命令帮助与错误提示同样按所选语言输出。
+`--color` and `--lang` may also appear after a subcommand. Output uses semantic colors: truecolor when supported, falling back to 256 or 16 colors; `NO_COLOR` and `TERM=dumb` are respected, `--color never` disables all color, and `--color always` keeps color even when redirected. Command help and error messages are localized as well.
 
-### 界面语言
+### Interface languages
 
-支持 `en_US`（英文）、`zh_CN`（简体中文）、`zh_TW`（繁体中文·台湾）和 `zh_HK`（繁体中文·香港）。专有名词与技术标识（如 `qfs`、`BLAKE3`、`src`、`dst`、SQLite、命令选项与路径）保持原样。
+Supported: `en_US` (English), `zh_CN` (Simplified Chinese), `zh_TW` (Traditional Chinese, Taiwan), and `zh_HK` (Traditional Chinese, Hong Kong). Proper nouns and technical identifiers (`qfs`, `BLAKE3`, `src`, `dst`, `SQLite`, option names, and paths) are left as-is.
 
-自动选择优先级：
+Automatic selection order:
 
-1. 命令行 `--lang`（`auto` 表示按下述规则自动探测）；
-2. 环境变量 `QFS_LANG`；
-3. 终端区域变量 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE`、`LANG`（按此顺序）；
-4. 系统用户区域设置（Windows 用户区域设置，或 POSIX locale）；
-5. 仍无法识别时回退 `en_US`。
+1. Command-line `--lang` (`auto` follows the rules below);
+2. Environment variable `QFS_LANG`;
+3. Terminal locale variables `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG` (in this order);
+4. System user locale (Windows user locale, or POSIX locale);
+5. Fall back to `en_US` when still unrecognized.
 
 ```powershell
 qfs --lang en_US sync SRC DST
@@ -101,45 +111,45 @@ qfs sync SRC DST --lang zh_TW
 $env:QFS_LANG = "zh_HK"; qfs plan SRC DST
 ```
 
-支持值（不区分大小写，可带 `.UTF-8` 等编码后缀）：`en_US`（或 `en`）、`zh_CN`（或 `zh`、`zh-CN`、`zh-Hans`、`zh-SG`）、`zh_TW`（或 `zh-TW`、`zh-Hant`）、`zh_HK`（或 `zh-HK`、`zh-MO`）。其他取值（如 `en_Uf`、`zh_XX`）均视为不支持：`--lang` 或 `QFS_LANG` 会向标准错误输出一行警告并回退到自动探测，命令继续执行而不是退出；自动探测遇到非中英文系统区域时静默回退 `en_US`。`--help` 与参数错误也会使用当前选择的语言。
+Accepted values (case-insensitive; `.UTF-8` style suffixes are ignored): `en_US` (or `en`), `zh_CN` (or `zh`, `zh-CN`, `zh-Hans`, `zh-SG`), `zh_TW` (or `zh-TW`, `zh-Hant`), and `zh_HK` (or `zh-HK`, `zh-MO`). Any other value (for example `en_Uf`, `zh_XX`) is unsupported: `--lang` or `QFS_LANG` emits a one-line warning on stderr and falls back to automatic detection, and the command continues instead of exiting; automatic detection silently falls back to `en_US` for non-Chinese/English system locales. `--help` and argument errors also use the selected language.
 
 ### `qfs sync`
 
 ```text
-qfs sync SRC DST [--exclude 模式]... [--rehash] [--dry-run]
+qfs sync SRC DST [--exclude PATTERN]... [--rehash] [--dry-run]
                  [--delete [--force [--no-quarantine]]] [--yes] [--no-resume]
                  [--jobs N] [--retries N]
 ```
 
-1. 分别增量生成 `SRC/.qfs/hashes-src.sqlite3` 与 `DST/.qfs/hashes-dst.sqlite3`，两个哈希表任务拥有各自独立的进度展示。
-2. 对比两端哈希表；只比较内容摘要。时间戳或权限不同不触发重写，新拷贝文件保留源 `mtime`。
-3. 以独立仪表盘并行传输，结束后汇总；`--dry-run` 只更新表并显示计划，不写目标文件、不删除。
+1. Incrementally build `SRC/.qfs/hashes-src.sqlite3` and `DST/.qfs/hashes-dst.sqlite3`; the two hash-table tasks show independent progress.
+2. Compare the two hash tables; only content digests matter. Different timestamps or permissions do not trigger rewrites, and newly copied files keep the source `mtime`.
+3. Transfer in parallel with an independent dashboard and summarize at the end; `--dry-run` only updates the tables and prints the plan without writing or deleting destination files.
 
-选项：
+Options:
 
-| 选项 | 作用 |
+| Option | Effect |
 | --- | --- |
-| `--exclude 模式` | Git 风格排除规则，可重复、按顺序生效；作用于相对根目录的 POSIX 路径，支持 `*`、`**`、`目录/`、前导 `/` 与 `!`。根 `.qfs` 永远排除且不能被 `!` 放回 |
-| `--rehash` | 忽略大小/时间缓存，强制重算全部 BLAKE3 |
-| `--dry-run` | 只生成/更新哈希表并打印计划 |
-| `--delete` | 允许删除目标端多余项，执行前必须确认（非交互须 `--yes`） |
-| `--force` | 只能与 `--delete` 连用；允许处理可完整移除的类型冲突障碍（默认移入隔离区） |
-| `--no-quarantine` | 只能与 `--delete --force` 连用；直接删除冲突项而不保留隔离副本，删除后无法恢复 |
-| `--yes` | 跳过删除/清除障碍的确认 |
-| `--no-resume` | 丢弃匹配的旧续传进度，从头传输 |
-| `--jobs N` | 限制哈希/传输阶段各自的并行上限 |
-| `--retries N` | 单文件失败后的自动重试次数，默认 3 |
-| `--use-existing-tables` | 远端目标模式下直接复用两端已有哈希表：跳过哈希扫描/重算（不写表；执行阶段仍会按结果更新目标表）；与 `--rehash` 互斥。仅支持远端目标 |
+| `--exclude PATTERN` | Git-style exclude rule; repeatable, applied in order to POSIX paths relative to the root; supports `*`, `**`, `dir/`, leading `/`, and `!`. Root `.qfs` is always excluded and cannot be re-included by `!` |
+| `--rehash` | Ignore the size/mtime cache and recompute all BLAKE3 digests |
+| `--dry-run` | Only build/update hash tables and print the plan |
+| `--delete` | Allow removing extra destination items; requires confirmation (non-interactive runs need `--yes`) |
+| `--force` | Only with `--delete`; allows handling removable type-conflict obstacles (quarantined by default) |
+| `--no-quarantine` | Only with `--delete --force`; directly deletes conflicting items without keeping a quarantine copy; irreversible |
+| `--yes` | Skip delete/obstacle-removal confirmation |
+| `--no-resume` | Discard matching old resume state and transfer from the beginning |
+| `--jobs N` | Cap concurrency in the hashing and transfer phases |
+| `--retries N` | Automatic retries per failed file after the first attempt (default 3) |
+| `--use-existing-tables` | Remote-destination mode only: reuse both existing hash tables and skip hash scanning/recomputation (no table writes; the destination table is still updated from actual results during execution). Mutually exclusive with `--rehash` |
 
-远端目标（`qfs://...`）：默认在 `SRC` 本地与远端 `dst` 本地各自刷新哈希表并交换可移植快照，在 `SRC` 本地对比并输出计划；确认后通过同一 TLS 1.3 连接流式推送差异文件，由 agent 在目标本机校验摘要、检查点续传、原子落盘、执行删除/隔离并更新目标表。加 `--use-existing-tables` 时直接读取两端已有表（远端存在未完成执行记录时会拒绝复用，须刷新重哈希）。`--dry-run` 只预览、不创建目录不改目标文件；但 `--delete`/`--force`/`--no-quarantine` 会按风险等级预检根权限并输出预期删除确认信息。
+Remote destinations (`qfs://...`): by default qfs refreshes the local `SRC` table and the remote destination's own table locally on the agent in parallel, exchanges portable snapshots, compares locally on `SRC`, and prints the plan; after confirmation it streams differing files over the same TLS 1.3 connection, and the agent verifies digests locally, resumes from checkpoints, atomically commits files, performs deletion/quarantine, and updates the destination table. With `--use-existing-tables` both existing tables are read directly (unfinished execution records on the destination reject reuse until a fresh rehash). `--dry-run` only previews and creates no directories or destination files; `--delete`/`--force`/`--no-quarantine` still preflight root permissions by risk level and print the expected deletion confirmation text.
 
 ### `qfs hash`
 
 ```text
-qfs hash ROOT_OR_URI --role src|dst [--exclude 模式]... [--rehash] [--jobs N]
+qfs hash ROOT_OR_URI --role src|dst [--exclude PATTERN]... [--rehash] [--jobs N]
 ```
 
-只扫描一个根目录并原子写入对应角色的 SQLite 表；库内 `meta.role` 与文件名角色一致，角色不符会拒绝使用。`ROOT_OR_URI` 为 `qfs://HOST[:PORT]/ALIAS[/SUBPATH]` 时，由已配对的远端 agent 在本机计算并写入远端根（或其子目录）的 `.qfs` 表，本机只接收摘要结果；远端哈希不通过网络读取文件内容。
+Scans one root and atomically writes its role-specific SQLite table; `meta.role` must match the filename role, and mismatches are rejected. When `ROOT_OR_URI` is `qfs://HOST[:PORT]/ALIAS[/SUBPATH]`, the paired remote agent computes and writes the table locally under the remote root (or subpath), streaming progress back to the sender; the remote hash never reads file contents over the network.
 
 ### `qfs plan`
 
@@ -147,75 +157,75 @@ qfs hash ROOT_OR_URI --role src|dst [--exclude 模式]... [--rehash] [--jobs N]
 qfs plan SRC DST_OR_URI [--delete] [--no-pager]
 ```
 
-只读已有哈希表/导入快照，不扫描、不算哈希、不写文件。两端表的排除规则必须完全一致；规划含路径类型冲突时退出码为 2。`SRC`/`DST` 均可使用 `snapshot:REF` 引用本地导入区中的签名离线快照（角色必须分别为 `src`/`dst`，可与本地路径、另一导入快照或远端 `DST` 混用）；使用导入快照时会提示其为离线元数据、过期或签名设备未知，真正执行仍需连接目标端并核对基线。`DST` 可以是 `qfs://...`：qfs 从远端只读读取 `dst` 角色表并传输可移植快照到本机，再按目标端路径规则在 `SRC` 本地比较（远端子路径必须是允许根内的真实目录）。
+Reads existing hash tables or imported snapshots only; it scans nothing, hashes nothing, and writes no files. Both tables must use identical exclude rules; path type conflicts make the exit code 2. Both `SRC` and `DST` may reference signed offline snapshots imported into the local store with `snapshot:REF` (roles must be `src`/`dst` respectively; they can be mixed with local paths, another imported snapshot, or a remote `DST`). When an imported snapshot is used, qfs notes that it is offline metadata, expired, or from an unknown signing device; actual execution still needs a connection to the destination to verify the baseline. `DST` may be `qfs://...`: qfs reads the remote `dst` table read-only, transfers a portable snapshot to the local machine, and compares locally using the destination path profile (remote subpaths must be real directories inside the allowed root).
 
-当标准输出与标准输入都是 TTY、且计划超过一屏时，自动进入类似 `less` 的全屏翻页器；退出后恢复原终端画面。计划不超一屏、非 TTY、标准输入重定向或指定 `--no-pager` 时直接输出，行为与以前一致。翻页器保留语义配色，按终端宽度自动换行，终端缩放时会重新换行并保持当前逻辑行。
+When stdout and stdin are both TTYs and the plan exceeds one screen, a `less`-style full-screen pager starts automatically and restores the original terminal screen on exit. Plans that fit, non-TTY output, redirected stdin, or `--no-pager` print directly as before. The pager preserves semantic colors, wraps to the terminal width, and rewraps while keeping the current logical line on resize.
 
-| 按键 | 功能 |
+| Key | Function |
 | --- | --- |
-| `空格` / `PageDown` / `F` | 下一页 |
-| `B` / `PageUp` | 上一页 |
-| `J` / `↓` / `Enter` | 向下一行 |
-| `K` / `↑` | 向上一行 |
-| `D` / `U` | 向下 / 向上半页 |
-| `G` / `End`、`g` / `Home` | 跳到末尾 / 开头 |
-| `H` / `?` | 打开/关闭翻页按键说明（任意键返回计划） |
-| `Q` / `Esc` / `Ctrl-C` | 退出翻页器 |
+| `Space` / `PageDown` / `F` | Next page |
+| `B` / `PageUp` | Previous page |
+| `J` / `↓` / `Enter` | Down one line |
+| `K` / `↑` | Up one line |
+| `D` / `U` | Half page down / up |
+| `G` / `End`, `g` / `Home` | Jump to the end / start |
+| `H` / `?` | Toggle the pager key help (any key returns to the plan) |
+| `Q` / `Esc` / `Ctrl-C` | Leave the pager |
 
-底部状态行显示当前显示的行范围、总行数与百分比，以及常用按键提示；宽度不足时自动缩略提示。
+The bottom status line shows the visible line range, total lines, percentage, and common key hints, shortened automatically when the width is insufficient.
 
 ### `qfs wizard`
 
-交互式 Textual TUI 向导，从路径设置、计划预览一直到哈希、传输与结果页全程引导；不要求预先在命令行给出 `SRC`/`DST`。若没有在命令行提供 `--resume`/`--new`：
+An interactive Textual TUI wizard that guides from path configuration through plan preview, hashing, transfer, and the result page; `SRC`/`DST` do not have to be supplied on the command line. If neither `--resume` nor `--new` is given:
 
-- 存在未完成会话时，启动后询问“是否恢复上次会话？”，提供“恢复上次 / 新建会话 / 管理会话”；
-- 否则进入会话首页，提供“新建会话 / 管理会话 / 退出”。
+- when unfinished sessions exist, it asks "Resume the previous session?" with Resume last / New session / Manage sessions;
+- otherwise it opens the session list with New session / Manage sessions / Quit.
 
-向导流程与约定：
+Wizard flow and conventions:
 
-1. **语言选择**：每次启动向导（包括恢复提示、会话管理、恢复/复用之前）都会先显示语言选择页，列出 `en_US`/`zh_CN`/`zh_TW`/`zh_HK`，默认聚焦自动检测到的语言；选择仅对本次进程有效，不写入会话或全局配置。
-2. **新建会话**：先选择模式与名称。名称为默认 `session-YYYYMMDD-HHMMSS`，可自定义；同一时间名称不可重复。模式分为：
-   - **简易模式**：只需源路径、目标（本地路径或已配对远端设备）；
-   - **高级模式**：额外暴露全部 `sync` 选项：`--exclude`（每行一条 Git 风格规则）、`--delete`、`--force`、`--no-quarantine`、`--rehash`、`--no-resume`、`--jobs`、`--retries`、`--dry-run`、`--yes`。
-   - 配置页顶部可随时切换简易/高级；高级配置保留在会话中，切回高级不会丢失。
-3. **目标路径与远端目标**：支持直接键入/粘贴，或点击“浏览…”用 Textual 目录树选择（可输入路径切换磁盘/目录）。源目录必须存在；本地目标目录不存在时会弹窗确认是否自动创建，并校验源/目标不重叠。目标类型可切换为**远端设备（已配对 agent）**：
-   - 从本机已配对设备列表选择目标，后台连接读取该 agent 的允许根目录并显示权限（`ro` 仅哈希与只读预览；`rw` 可新建/覆盖但不能删除或处理冲突；`full` 允许删除、隔离与强制处理冲突）；
-   - 选择允许根并填写子路径，或点击“浏览目录…”在允许根内逐级浏览选择（拒绝 `..`/越界/非法子路径，不能浏览根外）；
-   - “配对设备…”弹窗可输入主机、端口、可选名称与一次性配对码直接完成配对，失败会显示本地化原因；成功后自动刷新设备与根列表；
-   - 会话只保存设备指纹、显示名称、端点、根别名、子路径与权限显示，不保存私钥或配对码；远端准备/执行均在工作线程运行，不阻塞 TUI。
-4. **预览与确认**：生成计划前先运行哈希与对比（独立哈希进度页），随后在可滚动预览页显示语义配色的同步计划（`↑/↓`、`PageUp/PageDown`、`Home/End` 滚动，底部提示与操作按钮固定可见）。点击“开始执行”始终弹出确认框：计划含覆盖、删除或隔离时列出数量并警告被替换/删除/隔离的文件永远无法恢复；仅新增文件或全部相同时简单询问“确认开始执行吗？”。向导内忽略 `--yes`，始终确认。因未启用 `--delete`/`--force` 导致类型冲突时，确认后可自动切换到高级模式、启用这两项并重新生成计划直接执行；若重算后仍无法处理，会提示原因并可返回修改配置。
-5. **执行阶段**：哈希、传输、删除都在 TUI 内完成；哈希进度与传输页复用现有 Rich 渲染内容与热键语义（总进度行 + 各活动线程行、文件名压缩、空格两段暂停、`S` 四档、`H`/`?` 帮助、`Q` 二次确认取消、`Esc` 撤销），由 Textual 捕获按键并刷新。`Q` 确认取消后回到向导并重新计算计划、回到预览页，不直接关闭会话。完成后显示结果页（传输/删除/失败摘要）。
-6. **暂停与临时退出**：
-   - 每个配置/预览页提供“暂停并退出”按钮（`Ctrl+E`）：立即静默保存并返回 shell；
-   - 哈希/传输页额外提供 `Ctrl+X` 临时退出：哈希在任务边界停止，传输在当前块边界优雅停止并保留已完成文件与续传检查点；保存会话后返回 shell；也可用 `Ctrl+E`/`Ctrl+C` 触发同样的优雅退出；
-   - 会话内任何输入、复选框、模式等修改都会立即静默原子保存到用户状态目录（Windows `%LOCALAPPDATA%\qfs\wizard\sessions\*.json`；可用 `QFS_WIZARD_STATE_DIR` 覆盖）。
-7. **恢复与复用**：恢复或重新打开会话时都会重新校验路径与选项、重算哈希与计划，并先回到预览页再次确认（已有目标文件与断点续传进度仍会被利用）。任意会话都可随时重新打开原会话继续/重跑，原记录会被更新；失败或已完成会话打开后回到未完成状态。所有会话（含已完成）默认保留，只有手动删除会话记录才会移除；删除会话不会改动源/目标文件。
-8. **会话管理**：列表显示名称、状态、阶段、模式、`源 → 目标`、修改时间；`Ctrl+F` 或搜索框按名称/路径搜索；可按状态（全部/未完成/失败/已完成）筛选；可按修改时间/创建时间/名称/状态排序并切换升/降序；提供打开/复用、重命名（按钮或 `F2`，弹窗预填名称并沿用空名/非法字符/重名校验，保存后刷新列表）、新建、删除（二次确认）、返回。所有按键操作都配有可点击按钮或控件。
-9. **终端尺寸**：向导要求终端至少 **100 列 × 30 行**。启动时不足会打印“需要 100×30、当前尺寸”并以退出码 2 结束；运行时缩小到不足不会退出，而是保存会话并显示尺寸警告页，放大后自动恢复原页面。
-10. **命令行选项**：`--resume`（省略名称恢复最近未完成会话，或 `--resume 名称` 直接打开）与 `--new`（跳过恢复提示直接新建）互斥。
+1. **Language choice**: every wizard start (including the resume prompt, session management, and restore/reuse) first shows a language page listing `en_US`/`zh_CN`/`zh_TW`/`zh_HK`, with the auto-detected language focused by default. The choice is valid for this process only and is not saved to sessions or global configuration.
+2. **New session**: choose a mode and name first. The default name is `session-YYYYMMDD-HHMMSS` and can be customized; names must be unique at the same time. Modes:
+   - **Simple mode**: only the source path and destination (local path or a paired remote device);
+   - **Advanced mode**: additionally exposes all `sync` options: `--exclude` (one Git-style rule per line), `--delete`, `--force`, `--no-quarantine`, `--rehash`, `--no-resume`, `--jobs`, `--retries`, `--dry-run`, `--yes`.
+   - The config page can switch between simple/advanced at any time; advanced settings stay in the session and are not lost when switching back to advanced.
+3. **Destination path and remote targets**: type or paste a path, or click "Browse..." to pick one in a Textual directory tree (a path field switches drives/directories). The source directory must exist; if a local destination directory is missing, a dialog asks whether to create it, and source/destination overlap is rejected. The target type can switch to **remote device (paired agent)**:
+   - pick from paired devices; a background thread connects and reads the agent's allowed roots with permissions (`ro` allows hashing and read-only preview only; `rw` allows creating/overwriting but no deletion or conflict handling; `full` allows deletion, quarantine, and forced conflict handling);
+   - pick an allowed root and enter a subpath, or click "Browse directories..." to walk inside the allowed root (rejects `..`, escapes, and invalid subpaths; never browses outside the root);
+   - the "Pair device..." dialog accepts host, port, optional name, and the one-time pairing code; failures show localized reasons, and success refreshes the device and root lists;
+   - sessions store only the device fingerprint, display name, endpoint, root alias, subpath, and permission display values — never private keys or pairing codes. Remote preparation/execution run on worker threads without blocking the TUI.
+4. **Preview and confirmation**: hashing and comparison run first (with an independent hash progress page), followed by a scrollable preview page showing the semantically colored sync plan (`↑/↓`, `PageUp/PageDown`, `Home/End` scroll; bottom hints and action buttons stay fixed and visible). Clicking "Start execution" always opens a confirmation dialog: when the plan includes overwrites, deletions, or quarantine, it lists the counts and warns that replaced/deleted/quarantined files are unrecoverable; for additions-only or no-op plans it simply asks "Start execution?". `--yes` is ignored inside the wizard; confirmation is always required. When type conflicts exist because `--delete`/`--force` are not enabled, confirming can automatically switch to advanced mode, enable both, recompute the plan, and execute directly; if the recomputed plan still cannot proceed, the reason is shown and the user can return to the configuration.
+5. **Execution**: hashing, transfer, and deletion all happen inside the TUI, reusing the existing Rich progress rendering and key semantics (total progress row + one row per active thread, filename compression, Space two-stage pause, `S` speed modes, `H`/`?` help, `Q` double-confirm cancel, `Esc` undo), with keys captured and refreshed by Textual. After confirming cancel with `Q`, the wizard recomputes the plan and returns to the preview page without closing the session. A result page shows the transfer/delete/failure summary.
+6. **Pause and temporary exit**:
+   - every config/preview page offers "Pause and exit" (`Ctrl+E`): save silently and return to the shell immediately;
+   - hash/transfer pages additionally offer `Ctrl+X` temporary exit: hashing stops at a task boundary, transfer stops gracefully at the current chunk boundary while keeping completed files and resume checkpoints; the session is saved and the shell returns; `Ctrl+E`/`Ctrl+C` trigger the same graceful exit;
+   - every edit in a session — inputs, checkboxes, modes — is saved silently and atomically to the per-user state directory (`%LOCALAPPDATA%\qfs\wizard\sessions\*.json` on Windows; override with `QFS_WIZARD_STATE_DIR`).
+7. **Resume and reuse**: restoring or reopening a session revalidates paths and options and recomputes hashes and the plan, returning first to the preview page for confirmation (existing destination files and resume checkpoints are still used). Any session can be reopened at any time to continue or re-run, updating the existing record; failed or completed sessions reopen in the unfinished state. All sessions (including completed ones) are kept by default and removed only by explicit deletion; deleting a session never touches source or destination files.
+8. **Session management**: the list shows name, status, phase, mode, `source → destination`, and modification time; `Ctrl+F` or the search box searches names/paths; filter by status (all/in progress/failed/completed); sort by modification time, creation time, name, or status, ascending or descending; actions include open/reuse, rename (button or `F2`, prefilled dialog with the same empty-name/invalid-character/duplicate validation, refresh after saving), new, delete (confirmation), and back. Every keyboard action has a clickable button or control.
+9. **Terminal size**: the wizard requires at least **100 columns × 30 rows**. If too small at startup it prints the requirement and current size and exits with code 2; shrinking at runtime does not exit — the session is saved and a size-warning page is shown, and the previous page resumes when the terminal grows again.
+10. **Command-line options**: `--resume` (resume the latest unfinished session when no name is given, or open `--resume NAME` directly) and `--new` (skip the resume prompt and create a new session) are mutually exclusive.
 
-## 跨设备加密同步（阶段 1–4：配对、远端哈希、加密推送、向导集成与离线快照）
+## Cross-device encrypted sync (phases 1–4: pairing, remote hashing, encrypted push, wizard integration, offline snapshots)
 
-目标是让两台设备**各自在本地计算/维护哈希表，只交换可移植哈希快照与元数据**：`src` 本机计算源表，`dst` 主机上的 `qfs agent` 本机计算目标表；本机取回远端快照后比较，确认后只把差异文件经同一加密连接推送，由 agent 在目标本机落盘、删除与隔离，无需 SMB/SFTP 挂载，也不为计算哈希而经网络读取文件内容。向导已支持远端目标、内嵌配对、允许根/子路径选择、权限显示与远端预览/执行/暂停恢复；另提供签名 `.qfsnap` 离线快照的导出、验签导入、导入区管理与 `qfs plan` 离线比较。
+The goal is for two devices to **maintain hash tables locally and exchange only portable hash snapshots and metadata**: the `src` host builds the source table locally, and the `qfs agent` on the `dst` host builds the destination table locally. The local host fetches the remote snapshot, compares it, and after confirmation streams only differing files over the same encrypted connection; the agent commits, deletes, and quarantines locally. No SMB/SFTP mount is needed, and file contents are never read over the network just to hash them. The wizard supports remote targets, inline pairing, allowed-root/subpath selection, permission display, and remote preview/execution/pause/resume; signed `.qfsnap` offline snapshots can be exported, verified and imported, managed in an import store, and compared in `qfs plan`.
 
-### 安全模型与边界
+### Security model and boundaries
 
-- **设备身份**：agent 与客户端各自生成 Ed25519 私钥与自签 X.509 证书，分别保存在私有状态目录（`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`，默认 Windows `%LOCALAPPDATA%\qfs\agent`、`%LOCALAPPDATA%\qfs\client`；POSIX `~/.local/state/qfs/...`）。目录/文件限制为当前用户私有权限（POSIX `0700`/`0600`，Windows 使用 ACL 限制）；私钥与配对码不写入会话或审计日志。
-- **一次性配对**：`qfs agent` 前台按 `P` 生成一次性配对码（10 位，5 分钟有效、仅可使用一次、错误尝试次数受限）。`qfs pair qfs://HOST[:PORT]` 隐藏输入配对码；客户端核对配对响应里的证书指纹与当前 TLS 通道实际证书一致，双方通过 SPAKE2（Ed25519 群）以配对码认证，并把双方证书指纹、角色、邀请 ID、随机数与 PAKE 消息纳入确认 MAC 的绑定范围；客户端确认服务端 MAC、服务端确认客户端 MAC 后，分别固定对方证书并由 agent 将客户端加入信任列表。错误码、过期、已用（重放）、未配对或证书不匹配均明确拒绝。
-- **正常会话**：单端口 TCP + **TLS 1.3**（`qfs-session/1` ALPN）；客户端只信任已固定的远端证书，服务端要求受信任的客户端证书（mTLS），未配对客户端无法调用任何业务操作。应用层使用带版本的二进制帧与可按流重组的消息编码（单帧载荷上限 1 MiB，消息上限 300 MiB，支持流内分片与流间交错），不发送周期心跳或广播。文件内容分块流式传输（每块最大 1 MiB），同一连接内多文件逻辑流交错复用；接收端按流窗口/信用背压，仅在检查点（默认 32 MiB 或 2 秒）、完成或错误时合并确认与补充信用，避免控制消息挤占带宽。
-- **压缩策略**：仅可移植哈希快照使用 Python 3.15 标准库 `compression.zstd` 快速压缩（带解压上限与条目/路径/总大小限制）；不传输 SQLite 文件，不对文件内容做压缩，避免额外 CPU、传输延迟与 SSD 写入放大。
-- **根权限**：`qfs agent root add ... --mode ro|rw|full`。`ro` 仅允许哈希、读表、列举与只读 `--dry-run` 预览（可在根内写 `.qfs` 元数据、表与锁）；`rw` 允许新建与覆盖文件、创建目录，但拒绝任何删除/隔离/冲突移除；`full` 才允许 `--delete`、`--force`、`--no-quarantine` 的破坏性操作。权限在运行时执行：哈希/预览在工作前检查，实际写入/覆盖在建立执行会话时按计划所需最高权限校验，不足则在任何目标改动前拒绝。
-- **审计**：agent 状态目录 `audit.jsonl` 记录时间、设备指纹、根别名/子路径、操作、结果、错误码、传输字节数、计划摘要与隔离区 ID；不记录私钥、配对码、文件内容或绝对路径。大于 10 MiB 时轮转为 `audit.jsonl.1`；破坏性执行开始前审计写入失败会拒绝执行。
-- **路径安全**：根目录与子路径必须是真实目录且不能经链接/重解析点；子路径拒绝 `..`、绝对路径、`.qfs`（不区分大小写）、控制字符、Windows 保留名/非法字符与编码歧义。协议错误只包含稳定错误码、根别名与子路径等非敏感参数。
-- **计划绑定与执行记录**：发送端显示计划并完成确认后，把源快照、目标表基线摘要与计划指纹发给 agent；agent 在本机重新生成计划并核对基线、指纹与冲突/障碍安全条件，不一致或表已过期则拒绝执行。执行状态记录在目标根 `.qfs/executions/*.sqlite3`（增量批量提交）：成功完成后清除；失败、取消或断线保留为未完成记录，存在未完成记录时禁止 `--use-existing-tables`，须重新哈希刷新。隔离区位于 `.qfs/quarantine/<id>`，失败/中断时保留，全部成功后才清除当前执行的隔离区。
+- **Device identity**: agent and client each generate an Ed25519 private key and a self-signed X.509 certificate, stored in private state directories (`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`; defaults on Windows are `%LOCALAPPDATA%\qfs\agent` and `%LOCALAPPDATA%\qfs\client`; on POSIX `~/.local/state/qfs/...`). Directories/files are restricted to the current user (POSIX `0700`/`0600`, Windows ACLs); private keys and pairing codes never go into sessions or audit logs.
+- **One-time pairing**: pressing `P` in the foreground `qfs agent` generates a one-time pairing code (10 characters, valid for 5 minutes, single use, limited failed attempts). `qfs pair qfs://HOST[:PORT]` prompts for the code without echo; the client checks that the certificate fingerprint in the pairing response matches the actual certificate of the TLS channel, both sides authenticate the code with SPAKE2 (Ed25519 group), and bind both certificate fingerprints, roles, invitation ID, nonces, and the PAKE messages into the confirmation MAC. After the client validates the server MAC and the server validates the client MAC, each pins the other's certificate and the agent adds the client to its trust list. Wrong codes, expiry, reuse (replay), unpaired peers, and mismatched certificates are all rejected explicitly.
+- **Normal sessions**: a single TCP port with **TLS 1.3** (`qfs-session/1` ALPN); the client trusts only pinned server certificates, and the server requires a trusted client certificate (mTLS), so unpaired clients cannot call any business operation. The application layer uses versioned binary frames and messages reassembled per stream (max frame payload 1 MiB, max message 300 MiB, supporting intra-stream fragmentation and interleaving across streams), with no periodic heartbeats or broadcasts. File contents stream in chunks (at most 1 MiB each) multiplexed across logical streams on one connection; the receiver applies per-stream window/credit backpressure, and confirmations and credit are merged only at checkpoints (default 32 MiB or 2 seconds), file completion, or errors, so control traffic never competes for bandwidth.
+- **Compression policy**: only portable hash snapshots use the Python 3.15 `compression.zstd` fast compression (with decompression limits and limits on entries, paths, and total size); SQLite files are never transferred, and file contents are never compressed, avoiding extra CPU, latency, and SSD write amplification.
+- **Root permissions**: `qfs agent root add ... --mode ro|rw|full`. `ro` allows hashing, reading tables, directory listing, and read-only `--dry-run` preview (it may write `.qfs` metadata, tables, and locks inside the root); `rw` allows creating and overwriting files and directories but rejects every delete/quarantine/conflict removal; only `full` allows the destructive operations of `--delete`, `--force`, and `--no-quarantine`. Permissions are enforced at runtime: hashing/preview check before work, and actual writes/overwrites check the highest permission required by the plan when the execution session starts; insufficient permission rejects before any destination change.
+- **Audit**: `<agent-state>/audit.jsonl` records time, device fingerprint, root alias/subpath, operation, result, error code, transferred bytes, plan digest, and quarantine ID; it never records private keys, pairing codes, file contents, or absolute paths. It rotates to `audit.jsonl.1` past 10 MiB; a failed audit write before a destructive execution rejects the execution.
+- **Path safety**: roots and subpaths must be real directories and cannot traverse links or reparse points; subpaths reject `..`, absolute paths, `.qfs` (case-insensitive), control characters, Windows reserved names/invalid characters, and encoding ambiguity. Protocol errors carry only stable error codes and non-sensitive parameters such as root alias and subpath.
+- **Plan binding and execution records**: after showing the plan and obtaining confirmation, the sender sends the source snapshot, destination table baseline digest, and plan fingerprint to the agent; the agent rebuilds the plan locally and checks the baseline, fingerprint, and conflict/obstacle safety conditions, rejecting execution on mismatch or stale tables. Execution state lives in `<dst-root>/.qfs/executions/*.sqlite3` (incremental batched commits): removed after full success; failures, cancellations, and disconnects keep an unfinished record, and unfinished records forbid `--use-existing-tables` until a fresh rehash. Quarantine lives in `.qfs/quarantine/<id>`, is kept on failure/interruption, and is purged only after full success of the current execution.
 
-### Agent 配置与启动
+### Agent configuration and startup
 
 ```powershell
-# 可选：覆盖状态目录（默认见上）
+# Optional: override the state directory (defaults above)
 $env:QFS_AGENT_STATE_DIR = "D:\qfs\agent-state"
 
-# 持久配置
+# Persistent configuration
 qfs agent config show
 qfs agent config set-listen 0.0.0.0:7443
 qfs agent root add backup D:\backup --mode ro
@@ -223,205 +233,205 @@ qfs agent root list
 qfs agent root set-mode backup ro
 qfs agent root remove backup
 
-# 前台启动（读取持久配置）；也可临时覆盖本次运行
+# Foreground start (reads persistent configuration); flags can override for this run
 qfs agent --listen 0.0.0.0:7443 --root backup=D:\backup:ro
 ```
 
-- 默认监听 `127.0.0.1:7443`；跨设备使用时须显式监听局域网地址（如 `0.0.0.0:7443` 或指定网卡 IP），并在系统防火墙放行对应 TCP 端口。无 UDP 广播/自动发现，仅显式 `host:port`。
-- 根别名仅允许字母、数字、点、下划线与连字符（以字母或数字开头，≤64 字符）；别名不可重复，根目录不可重叠/嵌套。`--root` 将整组根替换为本次临时配置。
-- 前台终端按 `P` 生成并显示一次性配对码；`Ctrl-C` 退出（释放监听与锁）。非 TTY 标准输入无法生成配对码。
-- 信任管理：`qfs agent peer list`、`qfs agent peer revoke <设备指纹或唯一前缀>`。
+- Default listen address is `127.0.0.1:7443`; for cross-device use, listen explicitly on a LAN address (such as `0.0.0.0:7443` or a specific interface IP) and allow the TCP port through the firewall. There is no UDP broadcast or auto-discovery — only explicit `host:port`.
+- Root aliases allow only letters, digits, dots, underscores, and hyphens (starting with a letter or digit, at most 64 characters); aliases must be unique and roots must not overlap or nest. `--root` replaces the entire root set for this run.
+- Press `P` in the foreground terminal to generate and display a one-time pairing code; `Ctrl-C` exits (releasing the listener and locks). A non-TTY stdin cannot generate pairing codes.
+- Trust management: `qfs agent peer list`, `qfs agent peer revoke <fingerprint-or-unique-prefix>`.
 
-### 配对与客户端管理
+### Pairing and client management
 
 ```powershell
-# agent 侧按 P 后，在客户端：
+# After pressing P on the agent, on the client:
 qfs pair qfs://192.168.1.20:7443 --name office-pc
 qfs peer list
 qfs peer remove office-pc
 ```
 
-客户端状态目录可用 `QFS_CLIENT_STATE_DIR` 覆盖。设备标识为证书 DER 的 SHA-256 指纹（64 位十六进制）；命令行移除/撤销支持唯一前缀或显示名称。重装身份或更换证书后需重新配对。
+The client state directory can be overridden with `QFS_CLIENT_STATE_DIR`. Device identifiers are SHA-256 fingerprints of the certificate DER (64 hex characters); removal/revocation on the command line accepts a unique prefix or the display name. Reinstalling identities or replacing certificates requires pairing again.
 
-### 远端哈希、只读计划与加密推送同步
+### Remote hash, read-only plan, and encrypted push sync
 
 ```powershell
-# 1) 远端 agent 本机建 dst 表（不通过网络读取文件内容）
+# 1) Build the dst table locally on the remote agent (no file contents over the network)
 qfs hash qfs://192.168.1.20:7443/backup --role dst
-# 2) 本机建 src 表
+# 2) Build the src table locally
 qfs hash D:\source --role src
-# 3) 只读比较（不扫描、不写表）
+# 3) Read-only comparison (no scanning, no table writes)
 qfs plan D:\source qfs://192.168.1.20:7443/backup --delete --no-pager
-# 4) 两端各自本地刷新并输出干跑计划
+# 4) Refresh both sides locally and print the dry-run plan
 qfs sync D:\source qfs://192.168.1.20:7443/backup --dry-run
-# 5) 直接复用两端已有表预览（不扫描/不重算）
+# 5) Preview using existing tables (no scanning/rehashing)
 qfs sync D:\source qfs://192.168.1.20:7443/backup --dry-run --use-existing-tables
-# 6) 完整远端同步（源表与远端 dst 表先本地刷新，再推送差异文件）
+# 6) Full remote sync (refresh source and remote destination tables locally, then push differing files)
 qfs sync D:\source qfs://192.168.1.20:7443/backup
 qfs sync D:\source qfs://192.168.1.20:7443/backup --delete --yes
 qfs sync D:\source qfs://192.168.1.20:7443/backup --delete --force --no-quarantine --yes
 ```
 
-- `qfs://HOST[:PORT]/ALIAS[/SUBPATH]` 中 `ALIAS` 为 agent 配置的根别名；`SUBPATH` 对应允许根内的真实目录，哈希表与状态目录位于该目标目录自己的 `.qfs` 下（例如 `.../backup/photos` 使用 `D:\backup\photos\.qfs`）。
-- 默认同步先本地刷新 `src` 表、再请求远端 agent 本地刷新 `dst` 表并取回可移植快照，在 `src` 本机按目标端路径规则比较；确认后发送源快照、目标表基线与计划指纹，agent 重新校验/生成同一计划后，按块流式接收差异文件（支持新文件、覆盖、空文件、目录创建），每块写入 `.qfs/partial/<job_key>.part`，按检查点刷盘、写入便携 JSON 状态后合并补充信用；最终以目标端重新计算的 BLAKE3 为准，原子替换并设置原始 `mtime`。完成后 agent 更新目标 `.qfs` 表，再按选项删除多余项、清除当前隔离区。任何文件失败或断线/取消都会跳过镜像删除并保留检查点、未完成记录与隔离区。
-- `--use-existing-tables` 跳过两端哈希扫描与重算，直接使用已有表；远端缺表、排除规则不一致、存在未完成执行记录或两端表过期风险会报错/警示，默认推荐刷新。执行阶段仍会按实际结果更新目标表。
-- `--delete`/`--force`/`--no-quarantine` 与本地语义一致，受远端根权限约束：`rw` 可写入/覆盖但拒绝删除类操作；`full` 才允许破坏性操作；`ro` 在建立执行会话前即被拒绝。交互式删除确认与本地一致，非 TTY 须 `--yes`。`--no-quarantine` 直接删除冲突项且不保留隔离副本，确认信息与计划均明确警告不可恢复。
-- 远端传输复用现有 `TransferControl` 与 Rich 仪表盘/热键（空格两段暂停、`S` 速度档、`↑/↓` 手动并发、`H/?` 帮助、`Q` 两次取消、`Esc` 撤销、自动→全速→中速→低速）；限速作用于网络发送字节；取消时保留已完成文件与检查点。远端模式下自动档仅监控本机 CPU、内存与发送吞吐，不包含远端磁盘活动保护，CLI 会明确提示该降级。
-- **远端哈希进度回传**：agent 在哈希 RPC 期间用既有 TLS 连接推送 `scanning`/`hashing`/`done` 控制帧（文件数、字节数、总量），发送端据此显示**双端进度**（源端与目标端各一行，含速率与 ETA）；远端较慢时不会只看到源端 100% 后长时间无状态。
-- **两端哈希并行**：源端本地建表与远端 agent 建表同时进行，墙钟时间取较慢一侧；远端失败或发送端取消会立即中止另一侧，不再空等。
-- 断线、进程退出或取消后重新执行同一命令（默认刷新两端表）会清除旧未完成记录并从目标端已确认的检查点偏移续传，已完成文件不会重传；`--use-existing-tables` 在存在未完成记录时被拒绝。同一目标根的执行会话持锁，第二个执行明确报“正被其他操作占用”。
+- In `qfs://HOST[:PORT]/ALIAS[/SUBPATH]`, `ALIAS` is a root alias configured on the agent; `SUBPATH` maps to a real directory inside the allowed root, and hash tables and state live under that target directory's own `.qfs` (for example `.../backup/photos` uses `D:\backup\photos\.qfs`).
+- By default, sync refreshes the `src` table locally, then asks the remote agent to refresh the `dst` table locally in parallel, retrieves a portable snapshot, and compares locally on `src` using the destination path profile. After confirmation it sends the source snapshot, destination baseline, and plan fingerprint; the agent re-verifies and regenerates the identical plan, then accepts differing files in chunked streams (new files, overwrites, empty files, directory creation), writing each chunk into `.qfs/partial/<job_key>.part`, flushing at checkpoints, and persisting the portable JSON resume state before merging credit. The destination-local BLAKE3 digest is authoritative; the file is atomically replaced and the original `mtime` is set. On completion the agent updates the destination `.qfs` table, then deletes extras or purges the current quarantine according to the options. Any file failure, disconnect, or cancellation skips mirror deletion and keeps checkpoints, unfinished records, and quarantine.
+- `--use-existing-tables` skips hash scanning and recomputation and uses existing tables directly; missing tables, mismatched exclude rules, unfinished execution records, or stale-table risk produce errors or warnings, and refreshing remains the recommended default. The execution phase still updates the destination table from actual results.
+- `--delete`/`--force`/`--no-quarantine` follow the same semantics as local sync and are constrained by remote root permissions: `rw` allows writes/overwrites but rejects deletions; only `full` allows destructive operations; `ro` is rejected before an execution session is created. Interactive delete confirmation matches local sync, and non-TTY runs need `--yes`. `--no-quarantine` permanently deletes conflicting items without a copy; both the plan and confirmation text warn that this is irreversible.
+- Remote transfers reuse `TransferControl` and the Rich dashboard/hotkeys (Space two-stage pause, `S` speed modes, `↑/↓` manual concurrency, `H/?` help, `Q` double cancel, `Esc` undo, Auto → Full → Medium → Low); rate limits apply to network bytes sent; cancellation keeps completed files and checkpoints. In remote mode, Auto mode only monitors local CPU, memory, and send throughput and does not include remote disk activity protection; the CLI prints this limitation explicitly.
+- **Remote hash progress streaming**: during the hash RPC the agent sends `scanning`/`hashing`/`done` control frames (files, bytes, totals) over the existing TLS connection; the sender renders **dual-end progress** (one row for the source and one for the destination, with rate and ETA), so a slow destination no longer shows only source 100% with no status.
+- **Parallel hashing on both ends**: the local source table and the agent-side destination table are built concurrently; wall time is the slower side, and a remote failure or sender cancellation stops the other side immediately.
+- After a disconnect, process exit, or cancellation, re-running the same command (with default table refresh) clears old unfinished records and resumes from the destination-confirmed checkpoint offset without retransmitting completed files; `--use-existing-tables` is rejected while unfinished records exist. Only one execution session holds the lock per destination root; a second execution reports that the root is busy.
 
-### 向导远端流程
+### Wizard remote flow
 
-在 `qfs wizard` 的配置页把“目标类型”切换为“远端设备（已配对 agent）”即可复用整套向导：
+In the `qfs wizard` config page, switch "Target type" to "Remote device (paired agent)" to reuse the whole wizard:
 
-- 可先在“配对设备…”中完成配对，或从已配对设备列表选择；配置页后台读取允许根并展示 `ro`/`rw`/`full` 权限。`ro` 根在进入预览前即因权限不足给出错误（不会写目标）；`rw` 可执行无删除的推送；`full` 才可执行 `--delete`/`--force`/`--no-quarantine`。
-- 子路径可手动输入或通过远端目录浏览器选择；浏览器只显示当前允许根内的目录内容，不允许越出根目录。
-- “生成计划”在后台完成本地 `src` 哈希、远端 agent 本地 `dst` 哈希、快照交换与本地比较；预览页、确认框（覆盖/删除/隔离警告、冲突自动启用删除与强制隔离）、执行页仪表盘/热键、取消回预览、暂停并退出、临时退出与恢复均与本地向导一致。执行阶段使用同一套远端推送/检查点/执行记录/隔离区逻辑，失败或临时退出保留未完成记录与检查点；恢复会话会重新校验并重算计划。
-- 会话列表显示远端 URI（`qfs://HOST:PORT/ALIAS[/SUBPATH]`），搜索覆盖设备名、设备指纹、根别名与子路径；恢复/复用/重命名/删除均保留远端目标配置。会话文件只保存设备指纹/显示名/端点/根别名/子路径与权限显示值，不含私钥、证书或配对码。
+- Pair first with "Pair device..." or choose from paired devices; the config page loads allowed roots in the background and shows `ro`/`rw`/`full` permissions. An `ro` root fails with a permission error before preview (nothing is written); `rw` can execute pushes without deletion; only `full` can execute `--delete`/`--force`/`--no-quarantine`.
+- Enter a subpath manually or pick it in the remote directory browser; the browser shows only directories inside the current allowed root and cannot escape it.
+- "Generate plan" runs local `src` hashing, remote agent local `dst` hashing, snapshot exchange, and local comparison in the background; the preview page, confirmation dialogs (overwrite/delete/quarantine warnings, conflict auto-enabling of delete and force), execution dashboard/hotkeys, cancel back to preview, pause and exit, temporary exit, and restore all match local wizard behavior. Execution uses the same remote push/checkpoint/execution-record/quarantine logic; failures or temporary exits keep unfinished records and checkpoints; restoring a session revalidates and recomputes the plan.
+- The session list shows the remote URI (`qfs://HOST:PORT/ALIAS[/SUBPATH]`), and search covers device name, fingerprint, root alias, and subpath; restore/reuse/rename/delete keep the remote target settings. Session files store only device fingerprint/display name/endpoint/root alias/subpath and permission display values, never private keys, certificates, or pairing codes.
 
-### 离线签名快照（导出、导入与离线规划）
+### Offline signed snapshots (export, import, and offline planning)
 
-适合两端无法同时在线或只能通过存储介质/人工搬运交换元数据的场景：
+Useful when the two sides cannot be online at the same time and metadata must travel by removable media or manual transfer:
 
 ```powershell
-# 两端先各自在本地建立角色哈希表（qfs hash ... --role src|dst），再导出签名的 .qfsnap
+# Build role tables locally on both sides first (qfs hash ... --role src|dst), then export signed .qfsnap files
 qfs snapshot export D:\source --role src --output E:\xfer\source.qfsnap --valid-for-hours 24
 qfs snapshot export D:\backup --role dst --output E:\xfer\backup.qfsnap
 
-# 传到对端后在本地导入区验签导入（按文件哈希幂等拒绝重复导入；不覆盖 .qfs 角色表）
+# After carrying them over, verify and import into the local store (idempotently rejecting duplicates by file hash; role tables are not overwritten)
 qfs snapshot import E:\xfer\source.qfsnap
 qfs snapshot import E:\xfer\backup.qfsnap
 qfs snapshot list
-# 引用导入快照做只读离线比较（src/dst 角色必须匹配）
+# Read-only offline comparison referencing imported snapshots (roles must match)
 qfs plan snapshot:snap-0123456789abcdef snapshot:snap-fedcba9876543210 --delete --no-pager
-# 也支持一端导入快照、另一端本地表/远端 URI
+# One side may also be an imported snapshot while the other is a local table or a remote URI
 qfs plan D:\source snapshot:snap-fedcba9876543210 --no-pager
 qfs plan snapshot:snap-0123456789abcdef qfs://192.168.1.20:7443/backup --no-pager
 qfs snapshot remove snap-0123456789abcdef
 ```
 
-- **格式与签名**：`.qfsnap` 含魔数/版本、规范 JSON 签名头（角色、设备指纹、自签证书 PEM、创建时间、可选过期时间）、Ed25519 签名与压缩可移植快照负载。导出使用本机客户端设备身份（`QFS_CLIENT_STATE_DIR`，不存在时创建）读取已有角色表导出；导入用签名头中的证书验签并核对设备指纹，再严格解码快照、校验内容摘要/大小/条目/路径与角色一致性。头部或负载任一字节被改写都会因签名/完整性校验失败而被拒绝。
-- **不加密元数据**：签名只证明来源与完整性，**不加密文件名或路径**；快照文件应通过可信渠道传递，并在两端人工核对设备指纹。导入时若签名设备是本机或已配对设备会标记为可信；未知设备仍可导入但明确警告并记录指纹；过期时间（`--valid-for-hours N` 可选，不设置则不过期）只在导入与离线规划时提示，不阻止使用。
-- **导入区**：默认位于客户端状态目录 `snapshots/`（可用 `QFS_SNAPSHOT_STORE_DIR` 覆盖），索引与快照文件私有权限原子写入；不覆盖 `.qfs/hashes-*.sqlite3`。`snapshot list` 列出引用、角色、条目数、设备状态、导入时间与过期状态；`snapshot remove REF` 删除条目与文件。
-- **离线规划边界**：`qfs plan` 仅基于导入快照元数据给出差异预览，不会写目标、不会自动执行同步，也不能证明目标端当前内容未变化；**真正执行（`qfs sync`/向导）仍需连接目标端并核对基线**或重新哈希。离线规划同样校验两端排除规则一致与目标端路径规则碰撞。
+- **Format and signatures**: `.qfsnap` contains magic/version, a canonical JSON signed header (role, device fingerprint, self-signed certificate PEM, creation time, optional expiry time), an Ed25519 signature, and a compressed portable snapshot payload. Export uses the local client device identity (`QFS_CLIENT_STATE_DIR`; created if absent) and reads the existing role table. Import verifies the signature with the certificate in the signed header, checks the device fingerprint, strictly decodes the snapshot, and validates content digest, size, entry/path limits, and role consistency. Flipping any byte of the header or payload fails signature/integrity validation and is rejected.
+- **Metadata is not encrypted**: signatures prove origin and integrity only; **file names and paths are not encrypted**. Transfer snapshot files through trusted channels and compare device fingerprints manually. On import, a signing device that is this machine or a paired device is marked trusted; unknown devices can still be imported with explicit warnings and recorded fingerprints. Expiry (`--valid-for-hours N`, optional; no expiry when omitted) is reported at import and offline planning time but does not block use.
+- **Import store**: defaults to `snapshots/` inside the client state directory (override with `QFS_SNAPSHOT_STORE_DIR`); the index and snapshot files are written atomically with private permissions and never overwrite `.qfs/hashes-*.sqlite3`. `snapshot list` shows reference, role, entry count, device status, import time, and expiry status; `snapshot remove REF` deletes the entry and file.
+- **Offline planning boundaries**: `qfs plan` only previews differences from imported snapshot metadata; it never writes the destination, never runs sync automatically, and cannot prove the destination's current content is unchanged. **Actual execution (`qfs sync`/wizard) still needs a connection to the destination to verify the baseline** or a fresh rehash. Offline planning also checks that both sides use identical exclude rules and that no path collisions occur under the destination path profile.
 
-### 当前限制与后续阶段
+### Current limitations and later phases
 
-- 首期按 Windows↔Windows 验收；路径规则已抽象为 `windows`/`posix`/`macos`（`path_key` 不跨设备直接搬 SQLite 表，而是通过可移植快照按目标端规则重算键；源端路径在目标规则下碰撞会报错）。
-- 远端哈希/规划请求在向导后台线程执行；远端哈希 RPC 为单个任务，在哈希完成前 `Ctrl+X` 临时退出会等待该任务返回（本地哈希可在任务边界更快停止）。
-- 协议无自动发现、无周期心跳、无自动重连，进程退出释放根锁；远端目标盘的读写压力/剩余空间仅在建立会话与关键点检查，自动档无远端磁盘活动监控；旧未完成执行留下的隔离区目录会保留用于人工恢复，新的成功执行只清除本次执行的隔离区。
-- 离线快照只支持 `qfs plan` 只读比较，不直接用于 `qfs sync` 写入；签名设备过期证书的快照会被拒绝；导入区不做自动过期清理，可用 `snapshot list` 查看后 `snapshot remove` 手动移除。
+- The first acceptance target is Windows ↔ Windows; path rules are abstracted as `windows`/`posix`/`macos` (SQLite `path_key` values are never moved across devices; keys are recomputed from portable snapshots using the destination rules, and source paths that collide under destination rules report an error).
+- Remote hash/plan requests run on background threads in the wizard; the remote hash RPC is a single task, so `Ctrl+X` temporary exit while remote hashing waits for that task to return (local hashing can stop sooner at task boundaries).
+- The protocol has no auto-discovery, no periodic heartbeats, and no automatic reconnect; root locks are released when a process exits. Remote disk pressure and free space are checked only when establishing a session and at key points; Auto mode has no remote disk activity monitoring. Quarantine directories left by earlier unfinished executions are kept for manual recovery; a new successful execution purges only its own quarantine.
+- Offline snapshots support read-only `qfs plan` comparison only, not `qfs sync` writes; snapshots signed by devices with expired certificates are rejected; the import store is not garbage-collected — inspect with `snapshot list` and remove with `snapshot remove`.
 
-## 传输仪表盘
+## Transfer dashboard
 
-仅在交互式终端（标准输出为 TTY）启用，使用 `rich.live` 原地重绘，不进入备用全屏；光标由 Rich 隐藏并恢复。每帧从同一份加锁快照重建**完整界面**，总进度和所有活动文件行一起刷新，不存在只更新第一行、下面行保留旧画面的情况。终端高度不足时仅显示能放下的活动行，并明确显示“另 N 个活动线程未显示”。
+Enabled only on an interactive terminal (stdout is a TTY); it redraws in place with `rich.live` without entering the alternate screen, and the cursor is hidden and restored by Rich. Every frame is rebuilt from the same locked snapshot, so the total progress and all active file rows refresh together — never just the first row while lower rows stay stale. When the terminal height is insufficient only the rows that fit are shown, with an explicit "N more active threads hidden" line.
 
-- 第一行：总进度条、百分比、已完成/总大小、平滑总速率、预计剩余时间。
-- 以下每个活动传输线程一行：线程编号、仅文件名、文件进度条、百分比、已写/文件大小、文件速率、该文件 ETA。
-- 文件名只显示 basename，并按终端宽度自适应裁剪到**固定长度**：保留最后的扩展名，剩余预算按头尾各半分配、中间以 `…` 省略；若扩展名本身过长则忽略扩展名、对整个文件名做头尾各半裁剪。
-- **整表列宽固定**：各列宽度只由终端宽度决定，与文件名长度无关，因此文件名频繁变化不会引起表格重排或界面跳动。
-- 进度口径：分母为全部待传文件完整大小；有效续传前缀在启动时即计入完成（校验失败回退时相应回退）；速率只统计本次新写入字节；ETA 使用约 3 秒平滑速率，速度未知时显示 `--:--:--`。
-- 暂停时停止速率统计与显示（速率显示 `--`、ETA 显示 `--:--:--`），恢复后清空平滑状态，用恢复后的新样本重新预热计算。
-- 正在重试的文件在行首显示 `↻已重试/总尝试`（如 `↻2/3`），成功后清除标记。
-- 非 TTY 输出不启动实时仪表盘，也不读取按键；仍输出彩色阶段与最终汇总。
+- First row: total progress bar, percentage, done/total size, smoothed total rate, and ETA.
+- One row per active transfer thread: thread id, filename only, file progress bar, percentage, written/file size, file rate, and file ETA.
+- File names show only the basename and are trimmed to a **fixed length** for the terminal width: the final extension is kept, and the remaining budget is split between head and tail with `…` in the middle; when the extension itself is too long it is ignored and the whole name is trimmed head/tail.
+- **Fixed table columns**: every column width depends only on the terminal width, never on file name length, so changing file names cannot reflow the table or make the UI jump.
+- Progress semantics: the denominator is the full size of all planned files; a valid resumed prefix counts as done at startup (and regresses if validation fails); rates count only newly written bytes this run; ETA uses a roughly 3-second smoothed rate and shows `--:--:--` when unknown.
+- While paused, rate accounting and display stop (rate shows `--`, ETA shows `--:--:--`); on resume the smoothing state is cleared and re-warmed with fresh samples.
+- Files being retried show `↻retried/total attempts` at the start of their row (for example `↻2/3`); the marker clears on success.
+- Non-TTY output starts no live dashboard and reads no keys; it still prints colored phase messages and the final summary.
 
-### 按键
+### Keys
 
-仅在传输阶段、且标准输出和标准输入都是 TTY 时生效。
+Active only during the transfer phase, and only when both stdout and stdin are TTYs.
 
-| 按键 | 功能 |
+| Key | Function |
 | --- | --- |
-| 空格 | 运行中第一次按：提示等待当前文件完成再暂停，不再派发新文件；等待期间再按一次：当前文件在下一个数据块边界立即暂停。已暂停时按空格继续，并恢复先前档位 |
-| `S` | 循环切换档位：自动 → 全速 → 中速 → 低速 → 自动 |
-| `↑` / `↓` | 手动增减并发线程数（1 到上限，每次 ±1）；进入手动模式后自动调度逻辑停用，按 `S` 切换速度档位即恢复自动控制 |
-| `H` 或 `?` | 打开/关闭按键与状态帮助 |
-| `Q` | 第一次按进入取消确认；再按一次 `Q` 才取消剩余任务并保留断点与有效续传进度；其他键撤销确认 |
-| `Esc` | 关闭帮助、撤销取消确认，或取消尚未生效的“等待当前文件完成”暂停请求 |
-| `Ctrl-C` | 强制中断；有效检查点保留，下次从检查点继续 |
+| Space | While running: first press warns that the current files will finish before pausing and stops dispatching new files; press again while waiting to pause immediately at the next chunk boundary. While paused: resume and restore the previous mode |
+| `S` | Cycle speed modes: Auto → Full → Medium → Low → Auto |
+| `↑` / `↓` | Manually raise or lower the worker count (1 to the cap, ±1 per press); manual mode disables automatic scheduling, and pressing `S` to switch speed modes restores automatic control |
+| `H` or `?` | Open/close key and status help |
+| `Q` | First press arms cancel confirmation; press `Q` again to cancel remaining work while keeping checkpoints and valid resume progress; any other key disarms |
+| `Esc` | Close help, disarm cancel confirmation, or cancel a pending "wait for current files" pause request |
+| `Ctrl-C` | Force interrupt; valid checkpoints are kept and the next run resumes from them |
 
-## 速度档位与保护
+## Speed modes and protection
 
-启动默认是**自动**档，先以较小并发起步，每个监控窗口将并发加 1，直到达到最大并发（由资源预算与 `--jobs` 决定）或没有排队任务；不再因单步吞吐提升不明显而停止或回退。校准期间持续记录最高平滑吞吐及对应并发作为 `peak_rate` 与 `peak_workers`，之后中速/低速的限速按该峰值动态计算，不使用固定限速常数。
+The default is **Auto**, which starts with low concurrency and increases it by 1 every monitoring window until the maximum (determined by resource budgets and `--jobs`) or until no queued work remains; it no longer stops or backs off because a single step's throughput gain is small. Calibration records the highest smoothed throughput and its concurrency as `peak_rate` and `peak_workers`; Medium/Low rate limits are computed dynamically from that peak instead of fixed constants.
 
-| 档位 | 并发 | 整体限速 | 系统保护 |
+| Mode | Concurrency | Overall rate limit | System protection |
 | --- | --- | --- | --- |
-| 自动 | 校准期逐级增加到上限或队列清空；校准结束后采用 `peak_workers`，有压力时逐级降低，恢复后逐级回升（不超过 `peak_workers`） | 不限速 | 连续两个窗口 CPU ≥ 75%、可用内存 < 15% 或磁盘活动时间 ≥ 85% 时降低并发；CPU ≤ 55%、内存 ≥ 15% 且磁盘活动 ≤ 60% 连续两个窗口后恢复 |
-| 全速 | 校准期逐级增加到上限或队列清空；校准结束后采用 `peak_workers`（不再自动增加/降低并发） | 不限速 | **完全忽略** CPU、内存与磁盘活动保护 |
-| 中速 | `max(1, peak_workers // 2)` | `peak_rate × 50%` | 不启用自动负载保护，按固定并发与整体限速运行 |
-| 低速 | `1` | `peak_rate × 10%` | 不启用自动负载保护，单线程运行 |
+| Auto | Ramps up to the cap or until the queue empties during calibration; uses `peak_workers` afterwards, stepping down under pressure and back up on recovery (never above `peak_workers`) | None | Two consecutive windows with CPU ≥ 75%, available memory < 15%, or disk active time ≥ 85% reduce concurrency; two consecutive windows with CPU ≤ 55%, memory ≥ 15%, and disk activity ≤ 60% raise it again |
+| Full | Ramps up to the cap or until the queue empties during calibration; uses `peak_workers` afterwards (no automatic increases/decreases) | None | **Completely ignores** CPU, memory, and disk activity protection |
+| Medium | `max(1, peak_workers // 2)` | `peak_rate × 50%` | No automatic load protection; fixed concurrency and overall rate limit |
+| Low | `1` | `peak_rate × 10%` | No automatic load protection; single thread |
 
-- 限速是**所有传输线程合计**的令牌桶速率，只限制新写入字节；续传前缀的校验读取不计入限速。
-- 若在校准完成前切到中速/低速，选择会被记住，校准继续，结束后立即应用相应并发与限速；界面的状态会标明“校准中/待校准后生效”。
-- 磁盘活动时间优先读取系统计数器：Windows 使用 PDH `\PhysicalDisk(_Total)\% Idle Time`，Linux 使用 `/proc/diskstats` 的 `io_ticks`。读取不可用时安全退化，不影响传输；全速档不使用这些计数器，也不受保护限制。
-- 自动档的 CPU/内存/磁盘保护只作用于传输并发；`--jobs` 仍是额外的硬上限。
+- The rate limit is a token bucket shared by **all transfer threads** and limits only newly written bytes; reading resumed prefixes for validation is not rate-limited.
+- Choosing Medium/Low before calibration finishes is remembered; calibration continues and applies the resulting concurrency and rate limit immediately afterwards. The UI marks this as "calibrating / pending calibration".
+- Disk active time prefers system counters: Windows uses PDH `\PhysicalDisk(_Total)\% Idle Time`, Linux uses `io_ticks` from `/proc/diskstats`. If unavailable it degrades safely without affecting transfers; Full mode never uses these counters and is not subject to protection.
+- Auto-mode CPU/memory/disk protection affects transfer concurrency only; `--jobs` remains an additional hard cap.
 
-## 安全与一致性
+## Safety and consistency
 
-- **内容判定**：BLAKE3 32 字节摘要。默认缓存仅在 `kind`、`size`、`mtime_ns` 都未变时复用；大小与修改时间被刻意保持一致的内容变化需用 `--rehash` 才能发现。
-- **源端只读**：除 `SRC/.qfs` 的状态目录（哈希表、建表临时文件、进程锁）外，qfs 不写入、不修改任何源文件。源目录必须可创建 `.qfs`；只读源盘会报错。
-- **哈希表**：每端独立 SQLite；建表先写临时数据库再原子替换。`meta` 保存模式版本、角色、`rules_json`、`rules_sha256`、版本、时间。
-- **目录**：根目录必须是真实目录；相同、父子嵌套或重叠挂载的根会被拒绝。并发运行用 `.qfs/lock` 非阻塞独占锁互斥。
-- **特殊项**：符号链接、目录联接、其他重解析点及非普通文件不跟随、不复制、不删除，只警告并作为类型冲突障碍记录。
-- **规划冲突**：同一路径两端类型不同，或目标为特殊项，默认在写入任何目标文件前中止整次同步。
-- **删除确认**：`--delete` 只按目标哈希表明确列出的多余文件删除，再自底向上尝试移除空目录；含被排除内容、特殊项或新内容的目录保留并说明。类型障碍只有在 `--delete --force` 且确认后才移入 `.qfs/quarantine/<run-id>` 隔离；全部传输成功后才清除隔离区，任何失败都会保留隔离区并报告路径。若同时启用 `--no-quarantine`，冲突项在传输前被永久删除而不保留隔离副本；CLI 确认文案会明确警告不可恢复，向导则在确认框中显示“直接删除冲突项（不隔离）”及无隔离副本警告。
-- **隔离内容限制**：若冲突目录含被排除项、特殊项、不可读项或未纳入删除计划的内容，则不能安全隔离或直接删除，同步报错而不清除；`--no-quarantine` 在删除过程中还会再次校验每项仍属于快照计划且类型未变，发现链接、特殊项或计划外内容立即停止。
-- **原子传输**：写目标端 `.qfs/partial/<job>.part`，边写边算 BLAKE3；每 32 MiB 或约 2 秒先 `fsync` 临时文件，再原子写进度 JSON；最终摘要必须等于计划源摘要，随后设置源 `mtime` 并原子替换目标，目标路径从不暴露半成品。
-- **续传**：恢复时校验任务键、路径、摘要、大小和进度；多余尾部截回检查点，缺失/损坏则从头开始。续传会只读回读前缀并送入哈希器，最终摘要同时校验旧前缀与新内容；若前缀校验导致摘要不符，丢弃并从零重试一次。源文件在规划后变化（大小/内容）会跳过并保留既有目标，不擅自覆盖。
-- **失败策略**：单文件自动重试（指数退避加抖动）；重试耗尽后警告一次并跳过，其他文件继续。任何文件失败或取消都会跳过镜像删除，并保留有效续传进度与隔离区。下次运行自动清理不再对应待办任务的孤立续传文件。
-- **中断/取消**：退出码 130；已完成的原子替换保留，目标哈希表会更新已完成项；源变化、读写失败等保留原目标。
+- **Content decision**: 32-byte BLAKE3 digests. The cache reuses a digest only when `kind`, `size`, and `mtime_ns` are all unchanged; content changes that deliberately preserve size and modification time require `--rehash`.
+- **Source read-only**: except for the `SRC/.qfs` state directory (hash tables, table-build temp files, process lock), qfs never writes or modifies source files. The source directory must allow creating `.qfs`; read-only source volumes are rejected.
+- **Hash tables**: one SQLite file per side; tables are built in a temporary database and atomically replaced. `meta` stores schema version, role, `rules_json`, `rules_sha256`, version, and timestamps.
+- **Directories**: roots must be real directories; identical, nested, or overlapping roots are rejected. Concurrent runs are excluded with a non-blocking exclusive `.qfs/lock`.
+- **Special items**: symlinks, directory junctions, other reparse points, and non-regular files are not followed, copied, or deleted; they only produce warnings and type-conflict obstacles.
+- **Planning conflicts**: when the two sides disagree on the type at a path or the destination item is special, the whole sync stops before writing any destination file by default.
+- **Delete confirmation**: `--delete` deletes only extra files explicitly listed from the destination table, then tries to remove empty directories bottom-up; directories containing excluded content, special items, or new content are kept with an explanation. Type obstacles are moved into `.qfs/quarantine/<run-id>` only with `--delete --force` and confirmation; the quarantine is purged only after every transfer succeeds, and any failure keeps it and reports the path. With `--no-quarantine`, conflicting items are permanently deleted before transfer with no quarantine copy; CLI confirmation warns that recovery is impossible, and the wizard shows "delete conflicting items directly (no quarantine)" with a no-copy warning.
+- **Quarantine content limits**: if a conflicting directory contains excluded items, special items, unreadable entries, or content outside the deletion plan, it cannot be safely quarantined or deleted directly; sync reports an error and keeps everything. `--no-quarantine` also revalidates during deletion that each item still matches the snapshot plan and its type is unchanged; links, special items, or unplanned content stop the operation immediately.
+- **Atomic transfer**: writes to `.qfs/partial/<job>.part` on the destination while hashing BLAKE3 on the fly; every 32 MiB or about 2 seconds it `fsync`s the partial file and atomically writes the progress JSON. The final digest must equal the planned source digest; then it sets the source `mtime` and atomically replaces the destination, so destination paths never expose half-written files.
+- **Resume**: on restore, the job key, path, digest, size, and progress are validated; excess tail bytes are truncated back to the checkpoint, and missing or corrupted state restarts from zero. Resume re-reads the prefix into the hasher so the final digest covers both the old prefix and new data; if prefix validation causes a digest mismatch, it discards and retries once from zero. Source files that changed after planning (size/content) are skipped while keeping the existing destination file; they are never overwritten implicitly.
+- **Failure policy**: per-file automatic retries (exponential backoff with jitter); when retries are exhausted the file is warned once and skipped while other files continue. Any file failure or cancellation skips mirror deletion and keeps valid resume progress and quarantine. The next run cleans orphaned resume files that no longer match pending jobs.
+- **Interrupt/cancel**: exit code 130; completed atomic replacements are kept and the destination hash table is updated for completed items; source changes and read/write failures preserve the original destination files.
 
-## 退出码
+## Exit codes
 
-| 退出码 | 含义 |
+| Exit code | Meaning |
 | --- | --- |
-| `0` | 成功或无事可做 |
-| `1` | 存在文件传输/删除失败、被跳过或哈希表更新失败 |
-| `2` | 参数、根目录、哈希表、预检、冲突或删除确认错误 |
-| `130` | 用户取消、中断或 `Ctrl-C` |
+| `0` | Success or nothing to do |
+| `1` | File transfer/delete failures, skipped items, or hash-table update failure |
+| `2` | Argument, root, hash-table, preflight, conflict, or delete-confirmation errors |
+| `130` | User cancellation, interruption, or `Ctrl-C` |
 
-## 测试与验收
+## Tests and acceptance
 
-自动测试可由 AI 代跑并定位修复失败（当前项目已授权）；也可在本地终端自行执行。运行前必须显式指定测试目录（建议使用内存盘 `R:`，避免消耗 SSD 写入寿命）。如果既未通过环境变量传入、也未手动指定，pytest 会在运行任何测试前终止并提示（退出码 `4`）。
+Automated tests can be run on your behalf (currently authorized for this project) or run locally. The test directory must always be supplied explicitly (an in-memory `R:` drive is recommended to avoid SSD writes). If neither an environment variable nor `--basetemp` is given, pytest stops before running any test (exit code `4`).
 
-方式一：环境变量（`QFS_TEST_DIR`，别名 `QFS_TEST_TMP`）：
+Option 1: environment variable (`QFS_TEST_DIR`, alias `QFS_TEST_TMP`):
 
 ```powershell
 $env:QFS_TEST_DIR = "R:\qfs-test-tmp"
 uv run pytest -p no:cacheprovider
 ```
 
-方式二：手动指定（`--basetemp`，优先级高于环境变量）：
+Option 2: explicit `--basetemp` (takes precedence over the environment variable):
 
 ```powershell
 uv run pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
 ```
 
-- 测试根目录与每个用例的 `tmp_path` 会自动创建；各用例所需的测试文件均由测试代码自动生成在该目录下，不再落到系统临时目录。
-- **只有全部测试通过**（无失败/错误）时，pytest 退出前才会自动递归清理整个测试目录，并在末尾输出清理结果；存在失败、错误、取消或未收集测试时会保留目录与测试文件，并输出保留路径以便排查。
-- 安全校验：测试目录不能是磁盘根目录、当前工作目录或其上级、用户主目录或其上级，也不能是符号链接/联接/重解析点或普通文件；已存在的非空目录仅允许只包含 `test_*` 条目（pytest 旧临时目录），否则终止测试以避免误删。
+- The test root and each test's `tmp_path` are created automatically; every test generates its files under that directory instead of the system temp directory.
+- **Only when every test passes** (no failures/errors) does pytest clean the whole test directory before exiting and print the result; failures, errors, cancellations, or uncollected tests keep the directory and files and print the retained path for troubleshooting.
+- Safety checks: the test directory must not be a drive root, the current directory or an ancestor, the home directory or an ancestor, a symlink/junction/reparse point, or a regular file; an existing non-empty directory is only accepted when it contains nothing but `test_*` entries (pytest's old temp directories), otherwise tests stop to avoid accidental deletion.
 
-仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、可移植快照编解码与目标端路径规则、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名定长与仪表盘固定列宽布局、并发手动调整、重传状态提示、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/递归翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及设备身份与信任存储、帧/消息分片重组与上限、URI 解析、TLS 1.3 + SPAKE2 一次性配对（含错码、重放、过期、证书不匹配、未受信任客户端）、agent 配置/根目录/审计、远端哈希/计划/`--dry-run`/`--use-existing-tables`/权限与规则错误/锁占用，远端实际推送（多文件并发/空文件/目录/覆盖/镜像删除）、冲突隔离与 `--no-quarantine`、不安全障碍拒绝、失败/断线保留执行记录与隔离区、检查点续传偏移、基线过期/计划不匹配/根锁占用、向导远端目标与配对/允许根与权限显示/远端目录浏览/确认执行/权限拒绝/过期基线/恢复/临时退出、离线签名快照导出/验签导入/篡改拒绝/未知设备与过期提示/重复导入/导入区管理/离线规划与规则及角色校验、构建工具路径/命令/清理/安全校验/隔离环境冒烟验证与产物组织、版本与 tag 映射、动态包元数据、`--version` 构建信息、双语更新日志/发布说明/README/SECURITY 一致性守卫、发布工具 `prepare` 迁移与骨架生成/`verify`/签名 tag 前置条件/构建产物元数据与校验和、工具统一入口、演示树场景与安全清理、`devtool` 状态/已合并分支/文本卫生/签名头/GPG 健康检查、四语言帮助，和测试目录选择、安全校验、自动清理（含 Windows 只读 Git 对象）与 `tmp_path` 落点等测试（当前 156 项）。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步、真实双机网络传输与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程、断点续传，以及两台设备的本机回环/局域网配对、远端哈希与加密推送同步。
+The repository's `tests/` cover excludes and planning, SQLite roles/cache, portable snapshot codecs and destination path profiles, colors, mode control and calibration up to the cap, pause stages, fixed-length file names and fixed-width dashboard layout, manual concurrency adjustment, retry status, resume/overwrite safety, confirmed deletion, conflict quarantine and `--no-quarantine` deletion, skipping mirror deletion on failures, language detection/recursive translation coverage/localized help, plan pager wrapping/scroll state/resize anchors/help overlay/`--no-pager`, session storage/search/filter/sort/option modes/rename, wizard TUI language and home/session list/new/config smoke plus confirmation/conflict auto-enable/direct delete without quarantine, device identity and trust stores, frame/message fragmentation and limits, URI parsing, TLS 1.3 + SPAKE2 one-time pairing (wrong code, replay, expiry, certificate mismatch, untrusted client), agent configuration/roots/audit, remote hash/plan/`--dry-run`/`--use-existing-tables`/permission and rule errors/lock busy, remote push (multi-file concurrency/empty files/directories/overwrites/mirror deletion), conflict quarantine and `--no-quarantine`, unsafe obstacles rejected, failed/disconnected runs keeping execution records and quarantine, checkpoint resume offsets, stale baseline/plan mismatch/root lock busy, wizard remote targets and pairing/allowed roots and permissions/remote directory browsing/confirmed execution/permission denied/stale baseline/resume/temporary exit, offline signed snapshot export/verify-import/tamper rejection/unknown device and expiry hints/duplicate import/import-store management/offline planning with rule and role checks, build tool paths/commands/cleanup/safety/isolated-environment smoke and artifact layout, version and tag mapping, dynamic package metadata, `--version` build info, bilingual changelog/release-notes/README/SECURITY consistency guards, release tool `prepare` migration and skeleton generation/`verify`/signed-tag preconditions/built-metadata and checksums, unified tools entry, demo-tree scenarios and safe cleanup, `devtool` status/merged branches/text hygiene/signature headers/GPG health, GitHub workflow and community-file configuration assertions, four-language help, and test-directory selection, safety checks, automatic cleanup (including Windows read-only Git objects), and `tmp_path` placement (currently 162 tests). AI can run the test suite and fix failures, but performance/disk-stress benchmarks, real large-file sync, real two-machine network transfers, and real TTY interaction acceptance remain manual. Before committing, do a `--help` startup check and verify Git signatures. It is recommended to also manually verify real hotkeys, terminal resizing, the full wizard flow, and resume with a few small files in a temporary directory, and to verify loopback/LAN pairing, remote hashing, and encrypted push sync between two devices.
 
-维护与验收工具集中在 `tools/`（详见 [tools/README.md](tools/README.md)）：既保留 `python tools/<脚本>.py` 的直接调用，也提供统一入口 `python -m tools <build|release|demo|devtool> [参数...]`，并统一退出码约定（0 成功 / 1 检查失败 / 2 参数或确认缺失 / 130 中断）。
+Maintenance and acceptance tools live in `tools/` (see [tools/README.md](tools/README.md)): both direct script invocation (`python tools/<script>.py`) and a unified entry point (`python -m tools <build|release|demo|devtool> [args...]`) are supported, with a shared exit-code convention (0 success / 1 check failed / 2 argument or confirmation missing / 130 interrupted).
 
-- **演示树**：`python tools/make_demo_tree.py --root R:/qfs-pager-demo [--scenario pager|wizard|resume] [--seed N]` 生成 `src`/`dst` 与 `.qfs-demo-root.json` 标记（`pager` 为默认长路径计划演示 5 相同/10 新增/10 覆盖/12 多余/18 冲突；`wizard` 为小规模向导演示；`resume` 为少量确定性二进制文件便于断点续传演示，总量约 2 MiB）。工具只创建目录结构，不生成哈希表；`--clean` 仅清理带合法标记且无链接/重解析点的演示根，标记缺失或不匹配一律拒绝，非空未标记目录不会被删除。
-- **仓库维护**：`python tools/devtool.py status [--json]` 查看分支/工作树/上游/最近 tag/已合并与未合并分支；`merged-branches [--base main] [--prune --yes]` 默认 dry-run 列出已合并分支，实际删除需同时加 `--prune --yes`（仅 `git branch -d`）；`check-text [--path ...]` 只读报告 UTF-8/BOM/孤立 CR/混合行尾/尾随空白/末尾换行问题（二进制跳过）；`check-signatures [--base REV] [--limit N] [--crypto]` 通过提交对象 `gpgsig` 头检查签名并可选运行 `git verify-commit`；`gpg-health` 检查 `gpg`/`gpgconf` 并可给出 `gpgconf --kill gpg-agent keyboxd` 恢复提示。
-- **构建与发布增强**：`python tools/release.py verify --dist DIR` 额外校验 `qfs` wheel/sdist 的文件名与内嵌元数据版本；`python tools/release.py checksums --dist DIR [--write | --check]` 输出、原子写入或校验 `SHA256SUMS.txt`（缺失/格式错误/哈希不匹配均报错）。
-- 工具测试纳入 pytest（`test_build_tool.py`、`test_release_tool.py`、`test_demo_tree.py`、`test_devtool.py`、`test_tools_entry.py`），使用 `tmp_path`、临时 Git 仓库与 `monkeypatch`，不依赖真实私钥、不运行磁盘压力基准；测试目录清理兼容 Windows 上 Git 对象文件的只读属性。
+- **Demo tree**: `python tools/make_demo_tree.py --root R:/qfs-pager-demo [--scenario pager|wizard|resume] [--seed N]` creates `src`/`dst` plus a `.qfs-demo-root.json` marker (`pager` is the default long-path plan demo with 5 identical/10 new/10 overwritten/12 extra/18 conflicts; `wizard` is a small wizard demo; `resume` has a few deterministic binary files for resume demos, about 2 MiB in total). The tool only creates directories and never builds hash tables; `--clean` only removes a demo root carrying a valid marker with no links/reparse points, and refuses missing/mismatched markers and non-empty unmarked directories.
+- **Repository maintenance**: `python tools/devtool.py status [--json]` shows branch/work tree/upstream/recent tags/merged and unmerged branches; `merged-branches [--base main] [--prune --yes]` is a dry-run by default and only deletes with both `--prune --yes` (plain `git branch -d`); `check-text [--path ...]` read-only reports UTF-8/BOM/lone CR/mixed line endings/trailing whitespace/missing final newline (binaries skipped); `check-signatures [--base REV] [--limit N] [--crypto]` inspects the `gpgsig` header of commit objects and optionally runs `git verify-commit`; `gpg-health` checks `gpg`/`gpgconf` and suggests `gpgconf --kill gpg-agent keyboxd` on failure.
+- **Build and release extras**: `python tools/release.py verify --dist DIR` additionally checks `qfs` wheel/sdist file names and embedded metadata versions; `python tools/release.py checksums --dist DIR [--write | --check]` prints, atomically writes, or verifies `SHA256SUMS.txt` (missing files, malformed lines, and digest mismatches all fail).
+- Tool tests are part of pytest (`test_build_tool.py`, `test_release_tool.py`, `test_demo_tree.py`, `test_devtool.py`, `test_tools_entry.py`), using `tmp_path`, temporary Git repositories, and `monkeypatch`, with no real private keys and no disk-stress benchmarks; test-directory cleanup handles the read-only attribute of Windows Git object files.
 
-## 已知边界
+## Known boundaries
 
-- 跨设备同步分阶段计划中的阶段 1–4 均已实现：配对、远端本机哈希、快照交换、只读计划与 `--dry-run` 预览，经 TLS 1.3 单连接的流式推送写入、覆盖、删除、冲突隔离与检查点续传，向导内配对、远端目标/允许根/子路径选择、权限显示与远端预览/执行/暂停恢复，以及签名 `.qfsnap` 离线快照导出、导入与 `qfs plan` 离线比较。本地路径同步保持原有能力。
-- 不保存/同步 ACL、权限位、隐藏属性、稀疏布局；只同步文件内容，并在写入时设置源修改时间。
-- 链接、联接与重解析点不自动同步或删除，需要人工处理。
-- 单文件不拆块并行；文件级并发，BLAKE3 仅对满足条件的单个大文件使用库内多线程/内存映射。
-- 实时仪表盘与热键要求 TTY；重定向/管道场景只有普通彩色文本输出。
-- 统计缓存存在已知理论盲区，对不可信或刻意保持大小与时间的变更请使用 `--rehash`。
-- 磁盘活动保护依赖系统计数器；取不到数值时自动只使用 CPU/内存指标与吞吐自适应。
+- Phases 1–4 of the cross-device plan are implemented: pairing, remote local hashing, snapshot exchange, read-only planning and `--dry-run` preview, streaming push writes/overwrites/deletes/conflict quarantine and checkpoint resume over one TLS 1.3 connection, wizard pairing/remote target/allowed root/subpath selection/permission display/remote preview/execution/pause/resume, and signed `.qfsnap` offline snapshot export, import, and `qfs plan` comparison. Local path sync keeps its existing behavior.
+- ACLs, permission bits, hidden attributes, and sparse layout are not saved or synchronized; only file contents are synchronized, and source modification time is set on write.
+- Links, junctions, and reparse points are never automatically synchronized or deleted; handle them manually.
+- Single files are not split into parallel chunks; concurrency is per file, and BLAKE3 uses library-level threads/mmap only for qualifying single large files.
+- The live dashboard and hotkeys require a TTY; redirected/piped output only prints colored text.
+- The metadata cache has a known theoretical blind spot; use `--rehash` for changes that may keep size and time.
+- Disk activity protection depends on system counters; when unavailable, Auto falls back to CPU/memory metrics and throughput adaptation only.
 
-## 许可证
+## License
 
-Copyright 2026 ProgrammerMAX。
+Copyright 2026 ProgrammerMAX.
 
-本项目以 Apache License 2.0 授权；你可以在遵守该许可证的前提下使用、修改与分发本项目。完整条款见根目录 [LICENSE](LICENSE)，所有源码、测试与脚本文件头部均已注入相应许可证声明。
+This project is licensed under the Apache License 2.0; you may use, modify, and distribute it under the terms of that license. The full text is in [LICENSE](LICENSE), and every source, test, and script file carries the license header.

@@ -2,11 +2,26 @@
 
 本文件记录 qfs 的重要变更。
 
-本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，包元数据使用 PEP 440 规范版本（`0.1.0b1`），Git 发布标签采用 `0.1.0-beta.1` 这类形式。
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，包元数据使用 PEP 440 规范版本（`0.1.0b2`），Git 发布标签采用 `0.1.0-beta.2` 这类形式。
 
 ## [Unreleased]
 
 暂无。
+
+## [0.1.0-beta.2] - 2026-12-26
+
+### Added
+
+- 统一维护入口 `python -m tools`（`build`、`release`、`demo`（别名 `make-demo-tree`）、`devtool`），并保持直接运行脚本兼容。
+- 仓库维护工具 `tools/devtool.py`：仓库状态、已合并分支列出与安全清理、只读文本卫生检查、提交签名头检查与 GPG 健康检查。
+- 演示树场景（`pager`、`wizard`、`resume`）、可复现种子、标记文件与仅清理带标记演示根的 `--clean`。
+- 发布工具增强：`verify --dist` 校验 wheel/sdist 元数据版本，`checksums` 写入或校验 `SHA256SUMS.txt`。
+- 公开仓库文档与自动化：英文主 README 与中文译本、双语 CONTRIBUTING/SECURITY、NOTICE、AGENTS.md、双账号审查流程、Issue/PR 模板、CODEOWNERS、GPG 公钥以及 GitHub Actions CI 与 Release 工作流。
+- 元数据与社区文件：项目 URL、作者、关键词、分类器、`.gitattributes` 行尾规则与更多 Git 忽略项。
+
+### Changed
+
+- 文档守卫同时校验英文与中文 README 版本行；`tools/release.py prepare` 在迁移时同步维护 CHANGELOG 末尾 compare 链接定义。
 
 ## [0.1.0-beta.1] - 2026-12-25
 
@@ -42,3 +57,8 @@
 
 - 修复计划翻页器的 PageDown/VT 按键处理，以及本地同步中类型冲突隔离项的传输调度问题。
 - 修复 Windows 前台 agent 按 Ctrl+C（msvcrt `\x03`）无法退出，以及私有状态二进制写入在 Windows 被追加换行字节的问题。
+
+[Unreleased]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.2...HEAD
+[0.1.0-beta.2]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.1...0.1.0-beta.2
+[0.1.0-beta.1]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta...0.1.0-beta.1
+[0.1.0-beta]: https://github.com/ProgrammerMAX114514/qfs/releases/tag/0.1.0-beta

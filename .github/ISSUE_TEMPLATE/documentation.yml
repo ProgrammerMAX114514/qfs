@@ -1,0 +1,38 @@
+name: Documentation issue
+description: Report incorrect, outdated, missing, or unclear documentation.
+title: "docs: "
+labels: ["documentation"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Document and location
+      description: File path and section or heading (for example README.md, "Cross-device encrypted sync").
+      placeholder: "README.zh-CN.md — 跨设备加密同步"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Issue type
+      options:
+        - Incorrect or outdated content
+        - Missing content
+        - Unclear wording or translation mismatch
+        - Broken link or formatting
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What is wrong or missing, and what should it say instead?
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This report is about documentation only and does not disclose a security vulnerability.
+          required: true

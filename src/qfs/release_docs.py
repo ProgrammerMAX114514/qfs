@@ -33,9 +33,13 @@ _HEADING_RE = re.compile(
     r"^## \[(?P<tag>[^\]]+)\](?: - (?P<date>\d{4}-\d{2}-\d{2}))?\s*$"
 )
 _CATEGORY_RE = re.compile(r"^### ([A-Za-z]+)\s*$")
-_README_RE = re.compile(
+_README_EN_RE = re.compile(
+    r"Current version:\s*\*\*([^*\n]+)\*\*\s*\(canonical version\s+`([^`\n]+)`"
+)
+_README_ZH_RE = re.compile(
     r"当前版本：\*\*([^*\n]+)\*\*（标准版本号 `([^`\n]+)`"
 )
+_LINK_DEF_RE = re.compile(r"^\[[^\]]+\]:\s+\S+")
 _SECURITY_ROW_RE = re.compile(
     r"^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|"
 )
@@ -78,11 +82,27 @@ class ReleaseNotesDocument:
     sections: tuple[tuple[str, int], ...]
 
 
+def _split_footer_links(lines: list[str]) -> list[str]:
+    """Drop trailing Markdown reference definitions after all sections."""
+    index = len(lines) - 1
+    while index >= 0 and not lines[index].strip():
+        index -= 1
+    footer_start = len(lines)
+    while index >= 0 and _LINK_DEF_RE.match(lines[index].strip()):
+        footer_start = index
+        index -= 1
+        while index >= 0 and not lines[index].strip():
+            index -= 1
+    if footer_start == len(lines):
+        return lines
+    return lines[:footer_start]
+
+
 def parse_changelog(text: str, *, language: str) -> ChangelogDocument:
     if language not in EMPTY_MARKERS:
         raise ValueError(f"不支持的更新日志语言：{language}")
     marker = EMPTY_MARKERS[language]
-    lines = text.splitlines()
+    lines = _split_footer_links(text.splitlines())
     sections: list[tuple[str, str | None, list[str]]] = []
     current_tag: str | None = None
     current_date: str | None = None
@@ -231,11 +251,23 @@ def parse_changelog(text: str, *, language: str) -> ChangelogDocument:
     return ChangelogDocument(unreleased=unreleased, releases=releases)
 
 
-def parse_readme_version(text: str) -> tuple[str, str]:
-    matches = _README_RE.findall(text)
+def parse_readme_version(
+    text: str, *, language: str = "en"
+) -> tuple[str, str]:
+    if language == "en":
+        pattern = _README_EN_RE
+        filename = "README.md"
+        label = "Current version"
+    elif language == "zh-CN":
+        pattern = _README_ZH_RE
+        filename = "README.zh-CN.md"
+        label = "当前版本"
+    else:
+        raise ValueError(f"不支持的 README 语言：{language}")
+    matches = pattern.findall(text)
     if len(matches) != 1:
         raise ValueError(
-            "README.md 必须包含且仅包含一条“当前版本”行"
+            f"{filename} 必须包含且仅包含一条“{label}”行"
         )
     return matches[0][0].strip(), matches[0][1].strip()
 
@@ -478,20 +510,29 @@ def collect_docs_errors(repo_root: Path, version: str) -> list[str]:
                             f"双语发布说明小节要点数量不一致：{tag}"
                         )
 
-    readme_text = _read(root / "README.md", errors, "README.md")
-    if readme_text is not None:
+    for readme_name, language in (
+        ("README.md", "en"),
+        ("README.zh-CN.md", "zh-CN"),
+    ):
+        readme_text = _read(root / readme_name, errors, readme_name)
+        if readme_text is None:
+            continue
         try:
-            readme_tag, readme_version = parse_readme_version(readme_text)
+            readme_tag, readme_version = parse_readme_version(
+                readme_text, language=language
+            )
         except ValueError as exc:
-            errors.append(f"README.md 当前版本行错误：{exc}")
+            errors.append(f"{readme_name} 当前版本行错误：{exc}")
         else:
             if readme_tag != expected_tag:
                 errors.append(
-                    f"README.md 当前版本标签不一致：{readme_tag}，期望 {expected_tag}"
+                    f"{readme_name} 当前版本标签不一致：{readme_tag}，"
+                    f"期望 {expected_tag}"
                 )
             if readme_version != version:
                 errors.append(
-                    f"README.md 当前标准版本不一致：{readme_version}，期望 {version}"
+                    f"{readme_name} 当前标准版本不一致：{readme_version}，"
+                    f"期望 {version}"
                 )
 
     security_text = _read(root / "SECURITY.md", errors, "SECURITY.md")

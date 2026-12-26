@@ -242,6 +242,7 @@ def _copy_release_docs(root: Path) -> None:
 
     for name in (
         "README.md",
+        "README.zh-CN.md",
         "CHANGELOG.md",
         "CHANGELOG.zh-CN.md",
         "SECURITY.md",
@@ -301,12 +302,37 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
         path = root / "README.md"
         path.write_text(
             path.read_text(encoding="utf-8").replace(
-                f"当前版本：**{current}**", "当前版本：**0.1.0-rc.1**"
+                f"Current version: **{current}**",
+                "Current version: **0.1.0-rc.1**",
             ),
             encoding="utf-8",
         )
 
     assert "README.md 当前版本标签不一致" in errors_for("readme", wrong_readme)
+
+    def wrong_zh_readme(root: Path) -> None:
+        from qfs.versioning import tag_from_version
+
+        current = tag_from_version(__version__)
+        path = root / "README.zh-CN.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                f"当前版本：**{current}**",
+                "当前版本：**0.1.0-rc.1**",
+            ),
+            encoding="utf-8",
+        )
+
+    assert "README.zh-CN.md 当前版本标签不一致" in errors_for(
+        "readme-zh", wrong_zh_readme
+    )
+
+    def drop_zh_readme(root: Path) -> None:
+        (root / "README.zh-CN.md").unlink()
+
+    assert "无法读取 README.zh-CN.md" in errors_for(
+        "missing-zh-readme", drop_zh_readme
+    )
 
     def drop_security_row(root: Path) -> None:
         from qfs.versioning import tag_from_version
@@ -332,11 +358,9 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
 
         current = tag_from_version(__version__)
         path = root / f".github/release-notes/{current}.zh-CN.md"
+        text = path.read_text(encoding="utf-8")
         path.write_text(
-            path.read_text(encoding="utf-8").replace(
-                "- 无需数据迁移：哈希表、检查点、执行记录与隔离区仍沿用 `<root>/.qfs` 下的既有结构。",
-                "- TODO 无需数据迁移：哈希表、检查点、执行记录与隔离区仍沿用 `<root>/.qfs` 下的既有结构。",
-            ),
+            text.replace("## 备注\n\n- ", "## 备注\n\n- TODO ", 1),
             encoding="utf-8",
         )
 
@@ -357,8 +381,8 @@ def test_docs_guard_detects_bilingual_and_version_drift(tmp_path) -> None:
         path = root / "CHANGELOG.md"
         path.write_text(
             path.read_text(encoding="utf-8").replace(
-                f"## [{current}] - 2026-12-25",
-                "## [0.1.0-beta.9] - 2026-12-25",
+                f"## [{current}] - ",
+                "## [0.1.0-beta.9] - ",
             ),
             encoding="utf-8",
         )
@@ -392,3 +416,42 @@ def test_docs_parsers_reject_malformed_inputs() -> None:
         parse_readme_version("no version line\n")
     with pytest.raises(ValueError):
         parse_release_notes("# Release Notes - qfs 0.1.0-beta\n", language="en")
+
+
+def test_readme_version_parsers_and_changelog_footer_links() -> None:
+    from qfs.release_docs import parse_changelog, parse_readme_version
+
+    assert parse_readme_version(
+        "# qfs\n\nCurrent version: **0.1.0-beta.2** "
+        "(canonical version `0.1.0b2`, demo)\n"
+    ) == ("0.1.0-beta.2", "0.1.0b2")
+    assert parse_readme_version(
+        "# qfs\n\n当前版本：**0.1.0-beta.2**（标准版本号 `0.1.0b2`，示例）\n",
+        language="zh-CN",
+    ) == ("0.1.0-beta.2", "0.1.0b2")
+    with pytest.raises(ValueError):
+        parse_readme_version(
+            "# qfs\n\n当前版本：**0.1.0-beta.2**（标准版本号 `0.1.0b2`）\n"
+        )
+    with pytest.raises(ValueError):
+        parse_readme_version("no version line\n", language="zh-CN")
+
+    linked = (
+        "# Changelog\n\n## [Unreleased]\n\nNothing yet.\n\n"
+        "## [0.1.0-beta.2] - 2026-12-26\n\n### Added\n\n- Feature.\n\n"
+        "[Unreleased]: https://github.com/Example/qfs/compare/0.1.0-beta.2...HEAD\n"
+        "[0.1.0-beta.2]: https://github.com/Example/qfs/compare/0.1.0-beta.1...0.1.0-beta.2\n"
+        "[0.1.0-beta.1]: https://github.com/Example/qfs/compare/0.1.0-beta...0.1.0-beta.1\n"
+    )
+    doc = parse_changelog(linked, language="en")
+    assert doc.unreleased.empty is True
+    assert doc.releases[0].tag == "0.1.0-beta.2"
+    assert doc.releases[0].bullet_counts == (("Added", 1),)
+
+    inner_link = (
+        "# Changelog\n\n## [Unreleased]\n\nNothing yet.\n\n"
+        "## [0.1.0-beta.2] - 2026-12-26\n\n### Added\n\n"
+        "- First.\n[bad]: https://example.com\n- Second.\n"
+    )
+    with pytest.raises(ValueError):
+        parse_changelog(inner_link, language="en")

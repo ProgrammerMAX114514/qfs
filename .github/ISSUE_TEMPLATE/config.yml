@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private security report
+    url: https://github.com/ProgrammerMAX114514/qfs/security/advisories/new
+    about: Report suspected vulnerabilities privately. Do not open a public issue for security problems.
+  - name: Questions and discussions
+    url: https://github.com/ProgrammerMAX114514/qfs/discussions
+    about: Ask questions, share workflows, and discuss ideas with the community.
