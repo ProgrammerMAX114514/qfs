@@ -2471,6 +2471,8 @@ def _load_catalog() -> None:
     _register("协议消息头被截断。", en="Protocol message header is truncated.", tw="協定訊息標頭被截斷。", hk="協定訊息標頭被截斷。")
     _register("协议消息头超过长度限制。", en="Protocol message header exceeds the size limit.", tw="協定訊息標頭超過長度限制。", hk="協定訊息標頭超過長度限制。")
     _register("协议消息超过长度限制。", en="Protocol message exceeds the size limit.", tw="協定訊息超過長度限制。", hk="協定訊息超過長度限制。")
+    _register("协议未完成消息流数量超过限制。", en="Too many incomplete protocol message streams.", tw="協定未完成訊息串流數量超過限制。", hk="協定未完成訊息串流數量超過限制。")
+    _register("协议未完成消息总缓冲超过限制。", en="Incomplete protocol message buffers exceed the total limit.", tw="協定未完成訊息總緩衝超過限制。", hk="協定未完成訊息總緩衝超過限制。")
     _register("同一协议流上的消息类型不一致。", en="Inconsistent message types on the same protocol stream.", tw="同一協定流上的訊息類型不一致。", hk="同一協定流上的訊息類型不一致。")
     _register("向远端发送数据失败：{error}", en="Failed to send data to the remote peer: {error}", tw="向遠端傳送資料失敗：{error}", hk="向遠端傳送資料失敗：{error}")
     _register("尚未与该远端设备配对。", en="This remote device has not been paired yet.", tw="尚未與該遠端裝置配對。", hk="尚未與該遠端裝置配對。")

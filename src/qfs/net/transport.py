@@ -33,6 +33,7 @@ from qfs.net.protocol import (
     encode_frame,
     encode_message_frames,
     Frame,
+    DEFAULT_MAX_PARTIAL_STREAMS,
 )
 
 ALPN_SESSION = "qfs-session/1"
@@ -174,9 +175,15 @@ class MessageTransport:
         *,
         max_message_bytes: int = MAX_MESSAGE_BYTES,
         max_frame_payload: int = MAX_FRAME_PAYLOAD,
+        max_partial_streams: int = DEFAULT_MAX_PARTIAL_STREAMS,
+        max_partial_bytes: int | None = None,
     ) -> None:
         self.sock = sock
-        self._decoder = MessageDecoder(max_message_bytes=max_message_bytes)
+        self._decoder = MessageDecoder(
+            max_message_bytes=max_message_bytes,
+            max_partial_streams=max_partial_streams,
+            max_partial_bytes=max_partial_bytes,
+        )
         self._max_message_bytes = max_message_bytes
         self._max_frame_payload = max_frame_payload
         self._send_lock = threading.Lock()

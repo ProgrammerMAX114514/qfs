@@ -57,6 +57,19 @@ _CODE_LENGTH = 10
 DEFAULT_TTL_SECONDS = 300.0
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_PAIR_TIMEOUT = 15.0
+PAIR_MAX_MESSAGE_BYTES = 1024 * 1024
+PAIR_MAX_FRAME_PAYLOAD = 64 * 1024
+PAIR_MAX_PARTIAL_STREAMS = 2
+
+
+def _pair_transport(tls: ssl.SSLSocket) -> MessageTransport:
+    return MessageTransport(
+        tls,
+        max_message_bytes=PAIR_MAX_MESSAGE_BYTES,
+        max_frame_payload=PAIR_MAX_FRAME_PAYLOAD,
+        max_partial_streams=PAIR_MAX_PARTIAL_STREAMS,
+        max_partial_bytes=PAIR_MAX_MESSAGE_BYTES,
+    )
 
 _SPAKE_ID_A = b"qfs-client"
 _SPAKE_ID_B = b"qfs-agent"
@@ -250,7 +263,9 @@ def _send_control_json(
 
 
 def _recv_control_json(
-    transport: MessageTransport, *, max_bytes: int = 1024 * 1024
+    transport: MessageTransport,
+    *,
+    max_bytes: int = PAIR_MAX_MESSAGE_BYTES,
 ) -> dict[str, object]:
     message = transport.recv_message()
     if message.ftype is not FrameType.CONTROL:
@@ -308,7 +323,7 @@ def server_pair_handshake(
     timeout: float = DEFAULT_PAIR_TIMEOUT,
 ) -> PairingOutcome:
     """Run the agent side of the pairing exchange on an ALPN pair socket."""
-    transport = MessageTransport(tls)
+    transport = _pair_transport(tls)
     try:
         tls.settimeout(timeout)
         offer = invitations.active_offer()
@@ -461,7 +476,7 @@ def pair_with_agent(
     tls = open_client_tls(
         context, host, port, expect_alpn=ALPN_PAIR, timeout=timeout
     )
-    transport = MessageTransport(tls)
+    transport = _pair_transport(tls)
     try:
         tls.settimeout(timeout)
         offer = _recv_control_json(transport)
