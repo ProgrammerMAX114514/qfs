@@ -24,7 +24,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      QFS_TEST_DIR: '${{ runner.temp }}\qfs-test'
       TAG_INPUT: ${{ github.event.inputs.tag }}
       REF_NAME: ${{ github.ref_name }}
     steps:
@@ -83,6 +82,8 @@ jobs:
 
       - name: Run full test suite
         shell: bash
+        env:
+          QFS_TEST_DIR: '${{ runner.temp }}\qfs-test'
         run: |
           set -euo pipefail
           .venv/Scripts/python.exe -m pytest -p no:cacheprovider

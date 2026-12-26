@@ -19,8 +19,6 @@ jobs:
     name: Verify and test
     runs-on: windows-latest
     timeout-minutes: 40
-    env:
-      QFS_TEST_DIR: '${{ runner.temp }}\qfs-test'
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -49,6 +47,8 @@ jobs:
 
       - name: Run full test suite
         shell: bash
+        env:
+          QFS_TEST_DIR: '${{ runner.temp }}\qfs-test'
         run: |
           set -euo pipefail
           .venv/Scripts/python.exe -m pytest -p no:cacheprovider
