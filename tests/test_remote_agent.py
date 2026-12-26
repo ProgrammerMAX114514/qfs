@@ -38,6 +38,7 @@ from qfs.net.identity import (
     client_state_dir,
     load_or_create_identity,
 )
+from qfs.net.limits import NetLimits
 from qfs.net.pairing import pair_with_agent
 from qfs.net.permissions import RootMode
 from qfs.net.server import AgentServer
@@ -51,7 +52,13 @@ from qfs.models import Role
 
 
 class AgentEnv:
-    def __init__(self, tmp_path: Path, monkeypatch, mode: str = "ro") -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        monkeypatch,
+        mode: str = "ro",
+        limits: NetLimits | None = None,
+    ) -> None:
         self.root = tmp_path
         self.agent_state = tmp_path / "agent-state"
         self.client_state = tmp_path / "client-state"
@@ -69,6 +76,7 @@ class AgentEnv:
             state_dir=self.agent_state,
             host="127.0.0.1",
             port=0,
+            limits=limits,
         )
         _host, self.port = self.server.bind()
         self.server.start_background()

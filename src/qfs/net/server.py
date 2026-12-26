@@ -23,6 +23,7 @@ import ssl
 import stat
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,8 @@ from qfs.net.identity import (
     ensure_private_dir,
     load_or_create_identity,
 )
+from qfs.net.limits import NetLimits
+from qfs.net.registry import Connection, ConnectionRegistry, close_socket
 from qfs.net.execution import AgentExecution, serve_execution
 from qfs.net.pairing import (
     PairingManager,
@@ -226,11 +229,13 @@ class AgentServer:
         checkpoint_bytes: int | None = None,
         checkpoint_seconds: float | None = None,
         max_streams: int = 64,
+        limits: NetLimits | None = None,
     ) -> None:
         self.config = config
         self.checkpoint_bytes = checkpoint_bytes
         self.checkpoint_seconds = checkpoint_seconds
         self.max_streams = max(1, int(max_streams))
+        self.limits = limits if limits is not None else NetLimits.from_env()
         self.state_dir = ensure_private_dir(
             state_dir if state_dir is not None else agent_state_dir()
         )
@@ -243,9 +248,14 @@ class AgentServer:
         self._server_sock: socket.socket | None = None
         self._bound_port: int | None = None
         self._thread: threading.Thread | None = None
+        self._watchdog_thread: threading.Thread | None = None
         self._stop = threading.Event()
-        self._connections: set[socket.socket] = set()
-        self._connections_lock = threading.Lock()
+        self._registry = ConnectionRegistry(self.limits)
+        self._workers: set[threading.Thread] = set()
+        self._workers_lock = threading.Lock()
+        self._context_lock = threading.Lock()
+        self._ssl_context: ssl.SSLContext | None = None
+        self._ssl_token: bytes | None = None
 
     @property
     def address(self) -> tuple[str, int]:
@@ -278,6 +288,27 @@ class AgentServer:
         self._bound_port = sock.getsockname()[1]
         return self.address
 
+    def _start_watchdog(self) -> None:
+        with self._workers_lock:
+            thread = self._watchdog_thread
+            if thread is not None and thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._watchdog_loop,
+                name="qfs-agent-watchdog",
+                daemon=True,
+            )
+            self._watchdog_thread = thread
+            thread.start()
+
+    def _watchdog_loop(self) -> None:
+        interval = self.limits.watchdog
+        while not self._stop.wait(interval):
+            self._registry.close_idle(
+                session_idle=self.limits.session_idle,
+                handshake=self.limits.handshake,
+            )
+
     def start_background(self) -> threading.Thread:
         self.bind()
         self._stop.clear()
@@ -285,16 +316,34 @@ class AgentServer:
             target=self._accept_loop, name="qfs-agent", daemon=True
         )
         self._thread.start()
+        self._start_watchdog()
         return self._thread
 
     def serve_forever(self) -> None:
         self.bind()
+        self._stop.clear()
+        self._start_watchdog()
         self._accept_loop()
 
     def wait(self, timeout: float | None = None) -> None:
         thread = self._thread
         if thread is not None:
             thread.join(timeout)
+
+    def _join_bounded(
+        self,
+        threads: list[threading.Thread],
+        *,
+        deadline: float,
+    ) -> None:
+        current = threading.current_thread()
+        for thread in threads:
+            if thread is current or not thread.is_alive():
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            thread.join(timeout=remaining)
 
     def stop(self) -> None:
         self._stop.set()
@@ -305,17 +354,17 @@ class AgentServer:
                 sock.close()
             except OSError:
                 pass
-        with self._connections_lock:
-            connections = list(self._connections)
-            self._connections.clear()
-        for conn in connections:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=3.0)
+        deadline = time.monotonic() + self.limits.stop_join
+        self._registry.close_all()
+        with self._workers_lock:
+            accept_thread = self._thread
+            watchdog_thread = self._watchdog_thread
+            workers = list(self._workers)
+        self._join_bounded(
+            [thread for thread in (accept_thread, watchdog_thread) if thread is not None],
+            deadline=deadline,
+        )
+        self._join_bounded(workers, deadline=deadline)
 
     def __enter__(self) -> "AgentServer":
         self.start_background()
@@ -330,27 +379,45 @@ class AgentServer:
             return
         while not self._stop.is_set():
             try:
-                conn, _addr = sock.accept()
+                conn, addr = sock.accept()
             except socket.timeout:
                 continue
             except OSError:
                 if self._stop.is_set():
                     break
                 continue
-            self._track_connection(conn)
-            threading.Thread(
-                target=self._handle_connection,
-                args=(conn,),
+            peer_host = str(addr[0]) if addr else ""
+            record = self._registry.admit(conn, peer_host)
+            if record is None:
+                close_socket(conn)
+                continue
+            thread = threading.Thread(
+                target=self._run_connection,
+                args=(record,),
+                name=f"qfs-conn-{record.conn_id}",
                 daemon=True,
-            ).start()
+            )
+            with self._workers_lock:
+                self._workers.add(thread)
+            thread.start()
 
-    def _track_connection(self, conn: socket.socket) -> None:
-        with self._connections_lock:
-            self._connections.add(conn)
+    def _run_connection(self, record: Connection) -> None:
+        try:
+            self._handle_connection(record)
+        finally:
+            with self._workers_lock:
+                self._workers.discard(threading.current_thread())
 
-    def _untrack_connection(self, conn: socket.socket) -> None:
-        with self._connections_lock:
-            self._connections.discard(conn)
+    def _get_ssl_context(self) -> ssl.SSLContext:
+        pems = tuple(self.trusted.cert_pems())
+        token = hashlib.sha256(b"\x00".join(pems)).digest()
+        with self._context_lock:
+            if self._ssl_context is not None and self._ssl_token == token:
+                return self._ssl_context
+            context = create_server_ssl_context(self.identity, list(pems))
+            self._ssl_context = context
+            self._ssl_token = token
+            return context
 
     def _send_error(
         self,
@@ -367,19 +434,25 @@ class AgentServer:
         except RemoteError:
             pass
 
-    def _handle_connection(self, raw: socket.socket) -> None:
+    def _handle_connection(self, record: Connection) -> None:
         tls: ssl.SSLSocket | None = None
+        raw = record.sock
         try:
-            context = create_server_ssl_context(
-                self.identity, self.trusted.cert_pems()
-            )
+            context = self._get_ssl_context()
             try:
-                tls = accept_server_tls(raw, context)
+                tls = accept_server_tls(
+                    raw, context, timeout=self.limits.handshake
+                )
             except (OSError, ssl.SSLError, RemoteError, ProtocolError):
                 return
-            self._track_connection(tls)
+            if not self._registry.update_socket(record, tls):
+                return
+            self._registry.set_stage(record, "tls")
             alpn = tls.selected_alpn_protocol()
             if alpn == ALPN_PAIR:
+                if not self._registry.set_alpn(record, pair=True):
+                    return
+                self._registry.set_stage(record, "pair")
                 outcome = server_pair_handshake(
                     tls,
                     identity=self.identity,
@@ -410,6 +483,9 @@ class AgentServer:
                 return
             if alpn != ALPN_SESSION:
                 return
+            if not self._registry.set_alpn(record, pair=False):
+                return
+            self._registry.set_stage(record, "session")
             der = tls.getpeercert(binary_form=True)
             transport = MessageTransport(tls)
             if not isinstance(der, bytes) or not der:
@@ -434,31 +510,35 @@ class AgentServer:
                 except OSError:
                     pass
                 return
+            record.client_id = client_id
+            self._registry.touch(record)
             tls.settimeout(None)
-            self._serve_session(transport, client_id)
+            self._serve_session(transport, client_id, record=record)
         except (OSError, ssl.SSLError, RemoteError, ProtocolError):
             pass
         finally:
+            removed = self._registry.remove(record)
             if tls is not None:
-                self._untrack_connection(tls)
-                try:
-                    tls.close()
-                except OSError:
-                    pass
-            self._untrack_connection(raw)
-            try:
-                raw.close()
-            except OSError:
-                pass
+                close_socket(tls)
+            if raw is not tls:
+                close_socket(raw)
+            if removed is not None and removed is not tls and removed is not raw:
+                close_socket(removed)
 
     def _serve_session(
-        self, transport: MessageTransport, client_id: str
+        self,
+        transport: MessageTransport,
+        client_id: str,
+        *,
+        record: Connection | None = None,
     ) -> None:
         while not self._stop.is_set():
             try:
                 message = transport.recv_message()
             except RemoteError:
                 return
+            if record is not None:
+                self._registry.touch(record)
             if message.ftype is FrameType.CANCEL:
                 continue
             if message.ftype is not FrameType.REQUEST:
@@ -490,12 +570,18 @@ class AgentServer:
                     else ""
                 )
                 try:
-                    execution = AgentExecution.begin(
-                        self,
-                        client_id=client_id,
-                        params=params,
-                        body=body,
+                    busy = (
+                        self._registry.busy(record)
+                        if record is not None
+                        else nullcontext()
                     )
+                    with busy:
+                        execution = AgentExecution.begin(
+                            self,
+                            client_id=client_id,
+                            params=params,
+                            body=body,
+                        )
                 except RemoteError as exc:
                     code = exc.code or "internal_error"
                     self._send_error(
@@ -544,7 +630,13 @@ class AgentServer:
                 except RemoteError:
                     execution.close()
                     return
-                serve_execution(self, transport, execution)
+                busy = (
+                    self._registry.busy(record)
+                    if record is not None
+                    else nullcontext()
+                )
+                with busy:
+                    serve_execution(self, transport, execution)
                 return
             if body:
                 self._send_error(
@@ -558,12 +650,18 @@ class AgentServer:
                 else ""
             )
             try:
-                response_header, response_body = self._execute(
-                    op,
-                    params,
-                    transport=transport,
-                    stream_id=message.stream_id,
+                busy = (
+                    self._registry.busy(record)
+                    if record is not None
+                    else nullcontext()
                 )
+                with busy:
+                    response_header, response_body = self._execute(
+                        op,
+                        params,
+                        transport=transport,
+                        stream_id=message.stream_id,
+                    )
             except RemoteError as exc:
                 code = exc.code or "internal_error"
                 args = exc.args_data
@@ -672,6 +770,8 @@ class AgentServer:
                 )
             except RemoteError:
                 return
+            if record is not None:
+                self._registry.touch(record)
             try:
                 self.audit.write(
                     operation=op,

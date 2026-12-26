@@ -39,6 +39,7 @@ ALPN_SESSION = "qfs-session/1"
 ALPN_PAIR = "qfs-pair/1"
 
 DEFAULT_CONNECT_TIMEOUT = 10.0
+DEFAULT_HANDSHAKE_TIMEOUT = 10.0
 
 
 def _base_context(protocol: ssl._SSLMethod) -> ssl.SSLContext:
@@ -146,13 +147,21 @@ def open_client_tls(
 
 
 def accept_server_tls(
-    raw: socket.socket, context: ssl.SSLContext
+    raw: socket.socket,
+    context: ssl.SSLContext,
+    *,
+    timeout: float = DEFAULT_HANDSHAKE_TIMEOUT,
 ) -> ssl.SSLSocket:
+    try:
+        raw.settimeout(timeout)
+    except OSError:
+        pass
     tls = context.wrap_socket(raw, server_side=True)
     selected = tls.selected_alpn_protocol()
     if selected not in (ALPN_SESSION, ALPN_PAIR):
         tls.close()
         raise ProtocolError(tr("不支持的 ALPN 协商结果。"))
+    tls.settimeout(None)
     return tls
 
 
