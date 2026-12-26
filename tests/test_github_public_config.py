@@ -110,6 +110,8 @@ def test_release_workflow_contract() -> None:
         "uv python install 3.15",
         "uv sync --frozen --all-groups --python 3.15",
         ".github/gpg-public-key.asc",
+        "cygpath -u",
+        "MSYS2_ENV_CONV_EXCL",
         "tools/release.py verify --tag",
         "pytest -p no:cacheprovider",
         "uv build --out-dir dist/python",
@@ -128,6 +130,7 @@ def test_release_workflow_contract() -> None:
         "body_path: ${{ env.RELEASE_BODY }}",
     ):
         assert needle in text, needle
+    assert "cygpath -w" not in text
     assert "pypi" not in text.lower()
     assert "twine" not in text.lower()
 

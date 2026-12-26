@@ -73,11 +73,14 @@ jobs:
           if ! command -v gpg >/dev/null 2>&1; then
             export PATH="/c/Program Files/Git/usr/bin:$PATH"
           fi
-          export GNUPGHOME="$RUNNER_TEMP/gnupg-release"
-          rm -rf "$GNUPGHOME"
-          mkdir -p "$GNUPGHOME"
+          gnupghome_posix="$(cygpath -u "$RUNNER_TEMP/gnupg-release")"
+          rm -rf "$gnupghome_posix"
+          mkdir -p "$gnupghome_posix"
+          export GNUPGHOME="$gnupghome_posix"
+          # Git Bash rewrites POSIX paths in some variables when it starts
+          # native programs; keep GNUPGHOME POSIX so MSYS2 gpg finds the ring.
+          export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL:}GNUPGHOME"
           gpg --batch --import .github/gpg-public-key.asc
-          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
           .venv/Scripts/python.exe tools/release.py verify --tag "$TAG"
 
       - name: Run full test suite
