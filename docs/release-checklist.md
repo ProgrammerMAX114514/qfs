@@ -17,18 +17,19 @@
 
 ## 校验与验证
 
-8. 运行静态检查：
+8. 运行静态检查（工具说明见 `tools/README.md`，统一入口 `python -m tools <工具>` 与直接脚本等价）：
    ```bat
    .venv\Scripts\python.exe -m compileall -q src tests tools
    python tools/release.py verify
+   python tools/devtool.py check-text
    ```
-   `verify` 必须退出码 0（此时尚未打 tag，不要带 `--tag`）。
+   `verify` 必须退出码 0（此时尚未打 tag，不要带 `--tag`）；`check-text` 只读报告文本卫生问题，需为 0。
 9. 运行完整自动测试（显式测试目录，全通过后自动清理）：
    ```bat
    .venv\Scripts\python.exe -m pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
    ```
    预期全部通过；如失败修复后重新运行，不提交带失败测试的发布。
-10. 检查 `git diff --check`，提交发布准备变更（GPG 签名），并以 `--no-ff` 合并到 `main`。
+10. 检查 `git diff --check`，提交发布准备变更（GPG 签名），并以 `--no-ff` 合并到 `main`。可用 `python tools/devtool.py check-signatures --base <基准>` 只读核对新提交均带签名头（需要实际密码学校验时加 `--crypto`，并可用 `gpg-health` 排查 GPG 环境）。
 
 ## 打标签与发布后
 
@@ -46,7 +47,12 @@
     git push origin main
     git push origin <tag>
     ```
-14. 若需要在当前环境验证独立产物，运行 `uv run python tools/build.py`，分别确认 `dist\single\qfs.exe` 与 `dist\normal\qfs\qfs.exe` 的 `--version` 输出与发布版本/构建信息一致。
+14. 若需要在当前环境验证独立产物，运行 `uv run python tools/build.py`，分别确认 `dist\single\qfs.exe` 与 `dist\normal\qfs\qfs.exe` 的 `--version` 输出与发布版本/构建信息一致；发布归类目录（如 `uv build --out-dir dist` 的 wheel/sdist）可用以下命令校验版本与生成校验和：
+    ```bat
+    python tools/release.py verify --dist dist
+    python tools/release.py checksums --dist dist --write
+    python tools/release.py checksums --dist dist --check
+    ```
 
 ## 历史注意事项与踩坑记录
 
