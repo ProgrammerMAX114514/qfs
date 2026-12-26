@@ -73,9 +73,10 @@ jobs:
           if ! command -v gpg >/dev/null 2>&1; then
             export PATH="/c/Program Files/Git/usr/bin:$PATH"
           fi
-          export GNUPGHOME="$RUNNER_TEMP/gnupg-release"
-          rm -rf "$GNUPGHOME"
-          mkdir -p "$GNUPGHOME"
+          gnupghome_posix="$RUNNER_TEMP/gnupg-release"
+          rm -rf "$gnupghome_posix"
+          mkdir -p "$gnupghome_posix"
+          export GNUPGHOME="$(cygpath -w "$gnupghome_posix")"
           gpg --batch --import .github/gpg-public-key.asc
           echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
           .venv/Scripts/python.exe tools/release.py verify --tag "$TAG"
