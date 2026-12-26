@@ -96,6 +96,15 @@ def choose_test_root(
     )
 
 
+def _remove_readonly(function, path, _exc):
+    """Retry deletions after clearing the Windows read-only attribute."""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    function(path)
+
+
 def cleanup_test_root(root: Path) -> str | None:
     """Remove the test root; return an error message instead of raising."""
     root = Path(root)
@@ -107,7 +116,8 @@ def cleanup_test_root(root: Path) -> str | None:
             return "测试目录是符号链接、联接或重解析点，拒绝清理"
         if not stat.S_ISDIR(st.st_mode):
             return "测试目录路径不是目录，拒绝清理"
-        shutil.rmtree(root)
+        # Temporary Git repositories create read-only object files on Windows.
+        shutil.rmtree(root, onexc=_remove_readonly)
         return None
-    except OSError as exc:
+    except (OSError, TypeError) as exc:
         return str(exc)
