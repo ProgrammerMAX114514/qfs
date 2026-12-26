@@ -6,7 +6,10 @@
 
 ## [Unreleased]
 
-暂无。
+### Fixed
+
+- 发布资产暂存只从 `dist/python` 复制 wheel 与 sdist，uv 生成的 `.gitignore` 不再作为 Release 资产上传。
+- 未受信任客户端 TLS 拒绝测试兼容 Windows 回环下连接在首次发送或接收阶段被重置的情况。
 
 ## [0.1.0-beta.2] - 2026-12-26
 
