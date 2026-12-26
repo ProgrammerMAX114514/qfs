@@ -35,7 +35,7 @@ This document describes the branch, commit, review, versioning, and release conv
 The test directory must always be supplied explicitly (use an in-memory `R:` drive if available to avoid SSD write wear); pytest automatically cleans it only when every test passes. If neither the environment variable nor `--basetemp` is given, pytest stops before running tests (exit code 4).
 
 ```powershell
-cd E:\Programs\Python\qfs
+# run from the repository root
 .venv\Scripts\python.exe -m pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
 ```
 
@@ -123,7 +123,7 @@ Report vulnerabilities privately through [GitHub Security Advisories](https://gi
 自动测试必须显式指定测试目录（建议使用内存盘 `R:`，避免消耗 SSD 写入寿命），全部通过后才会自动清理；两者都未指定时 pytest 在运行任何测试前终止（退出码 4）。
 
 ```powershell
-cd E:\Programs\Python\qfs
+# 在仓库根目录执行
 .venv\Scripts\python.exe -m pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
 ```
 
