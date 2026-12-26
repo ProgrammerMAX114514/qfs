@@ -59,7 +59,12 @@ with [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and
   and signed tag for a new release.
 - Two-account review is enforced on `main`: the author account writes, signs,
   pushes branches, and merges; `@BuddyPRReviewer` reviews and approves but
-  never pushes, merges, or runs `gh auth setup-git`. Do not spoof approvals.
+  never pushes, merges, or runs `gh auth setup-git`. When acting as the
+  reviewer, follow the AI reviewer discipline in `docs/review-workflow.md`:
+  inject the token only into that session, submit a long `COMMENTED` (or
+  `CHANGES_REQUESTED`) review with AI disclosure and findings, then a separate
+  short `APPROVED` citing the commit; verify beyond the diff. Do not spoof
+  approvals.
 - Never publish to PyPI or push tags/commits unless the task explicitly
   authorizes remote operations.
 - Do not run performance or disk-stress benchmarks, full-disk scans, or
