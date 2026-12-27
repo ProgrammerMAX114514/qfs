@@ -2541,6 +2541,7 @@ def _load_catalog() -> None:
     _register("配对码错误或配对认证失败。", en="Incorrect pairing code or pairing authentication failed.", tw="配對碼錯誤或配對認證失敗。", hk="配對碼錯誤或配對認證失敗。")
     _register("配对请求不可用或已失效。", en="The pairing request is unavailable or no longer valid.", tw="配對請求不可用或已失效。", hk="配對請求不可用或已失效。")
     _register("配对请求格式无效。", en="Invalid pairing request format.", tw="配對請求格式無效。", hk="配對請求格式無效。")
+    _register("配对请求过于频繁，请稍后重试。", en="Too many pairing requests; please try again later.", tw="配對請求過於頻繁，請稍後重試。", hk="配對請求過於頻繁，請稍後重試。")
     _register("配对阶段收到意外的协议消息。", en="Unexpected protocol message during pairing.", tw="配對階段收到意外的協定訊息。", hk="配對階段收到意外的協定訊息。")
 
     # ---- agent CLI, remote preview, and remote errors ----

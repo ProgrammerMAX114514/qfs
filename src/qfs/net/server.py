@@ -494,6 +494,7 @@ class AgentServer:
                     identity=self.identity,
                     trusted_clients=self.trusted,
                     invitations=self.invitations,
+                    source=record.peer_ip,
                 )
                 result = "ok" if outcome.success else (
                     "denied"
@@ -504,6 +505,7 @@ class AgentServer:
                         "invitation_expired",
                         "no_invitation",
                         "invitation_unavailable",
+                        "rate_limited",
                     )
                     else "error"
                 )

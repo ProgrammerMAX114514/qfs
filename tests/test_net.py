@@ -418,8 +418,15 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
     manager2.record_failure("inv-2")
     assert manager2.begin("inv-2") == ("ABCDEFGHJK", None)
     manager2.record_failure("inv-2")
-    assert manager2.begin("inv-2") == (None, "invitation_unavailable")
-    assert manager2.consume("inv-2") is False
+    assert manager2.begin("inv-2") == (None, "invitation_expired")
+    # Failures only block the source that made them; other sources keep
+    # their own budget and the invitation stays active.
+    assert manager2.begin("inv-2", source="10.0.0.9") == (
+        "ABCDEFGHJK",
+        None,
+    )
+    assert manager2.active_offer() is not None
+    assert manager2.consume("inv-2") is True
 
     # A server presenting a certificate fingerprint that differs from the
     # actual TLS certificate must be rejected before any client cert is sent.
