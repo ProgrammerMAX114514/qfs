@@ -487,6 +487,8 @@ class RemoteExecution:
                     "root_not_found",
                     "invalid_job",
                     "invalid_request",
+                    "unpaired",
+                    "trust_error",
                 ):
                     raise
                 if attempt >= retries:

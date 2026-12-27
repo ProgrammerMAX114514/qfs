@@ -323,7 +323,19 @@ class AgentServer:
                 exec_idle=self.limits.exec_idle,
                 handshake=self.limits.handshake,
             )
+            self._enforce_trust()
             self._send_due_heartbeats()
+
+    def _enforce_trust(self) -> None:
+        """Disconnect authenticated sessions revoked since they connected."""
+        try:
+            snapshot = self.trusted.snapshot()
+        except RemoteError:
+            # Unreadable or corrupt trust store: fail closed for every
+            # authenticated connection.
+            self._registry.close_untrusted(None)
+            return
+        self._registry.close_untrusted(snapshot.device_ids)
 
     def _send_due_heartbeats(self) -> None:
         due = self._registry.due_heartbeats(
@@ -445,8 +457,9 @@ class AgentServer:
                 self._workers.discard(threading.current_thread())
 
     def _get_ssl_context(self) -> ssl.SSLContext:
+        snapshot = self.trusted.snapshot()
         pems = tuple(self.trusted.cert_pems())
-        token = hashlib.sha256(b"\x00".join(pems)).digest()
+        token = bytes.fromhex(snapshot.digest)
         with self._context_lock:
             if self._ssl_context is not None and self._ssl_token == token:
                 return self._ssl_context
@@ -610,6 +623,16 @@ class AgentServer:
                     transport, message.stream_id, "invalid_request"
                 )
                 continue
+            try:
+                trust_now = self.trusted.snapshot()
+            except RemoteError:
+                self._send_error(
+                    transport, message.stream_id, "trust_error"
+                )
+                return
+            if not trust_now.allows(client_id):
+                self._send_error(transport, message.stream_id, "unpaired")
+                return
             if op == "capabilities":
                 if body:
                     self._send_error(
@@ -703,6 +726,8 @@ class AgentServer:
                         )
                     except OSError:
                         pass
+                    if code in ("unpaired", "trust_error"):
+                        return
                     continue
                 except Exception:
                     self._send_error(

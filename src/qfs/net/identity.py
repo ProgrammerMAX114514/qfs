@@ -369,6 +369,17 @@ class TrustedClient:
     paired_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class TrustSnapshot:
+    """Immutable view of the trusted client set and its SHA-256 digest."""
+
+    digest: str
+    device_ids: frozenset[str]
+
+    def allows(self, device_id: str | None) -> bool:
+        return device_id is not None and device_id in self.device_ids
+
+
 class TrustedClients:
     def __init__(self, state_dir: Path) -> None:
         self.state_dir = ensure_private_dir(state_dir)
@@ -412,8 +423,59 @@ class TrustedClients:
                 return item
         return None
 
+    def snapshot(self) -> TrustSnapshot:
+        """Read the trust store and return a strict SHA-256 snapshot.
+
+        Any unreadable or malformed store fails closed by raising
+        RemoteError rather than silently trusting a partial view.
+        """
+        clients = self._load_raw()
+        entries: list[tuple[str, str]] = []
+        for device_id, record in clients.items():
+            if not isinstance(record, dict):
+                raise RemoteError(
+                    tr("状态文件格式无效：{path}").format(path=self.path)
+                )
+            cert_pem = record.get("cert_pem")
+            if not isinstance(cert_pem, str) or not cert_pem:
+                raise RemoteError(
+                    tr("状态文件格式无效：{path}").format(path=self.path)
+                )
+            entries.append((str(device_id), cert_pem))
+        entries.sort()
+        digest = hashlib.sha256()
+        for device_id, cert_pem in entries:
+            digest.update(device_id.encode("utf-8"))
+            digest.update(b"\x00")
+            try:
+                digest.update(cert_pem.encode("ascii"))
+            except UnicodeEncodeError as exc:
+                raise RemoteError(
+                    tr("状态文件格式无效：{path}").format(path=self.path)
+                ) from exc
+            digest.update(b"\n")
+        return TrustSnapshot(
+            digest=digest.hexdigest(),
+            device_ids=frozenset(device_id for device_id, _ in entries),
+        )
+
+    def verify(self, device_id: str) -> None:
+        """Raise RemoteError unless device_id is currently trusted.
+
+        A corrupt or unreadable trust store raises a fail-closed
+        ``trust_error`` instead of allowing the session to continue.
+        """
+        try:
+            snapshot = self.snapshot()
+        except RemoteError as exc:
+            raise RemoteError(
+                tr("信任状态不可读，已拒绝访问。"), code="trust_error"
+            ) from exc
+        if not snapshot.allows(device_id):
+            raise RemoteError(tr("尚未与该远端设备配对。"), code="unpaired")
+
     def is_trusted(self, device_id: str) -> bool:
-        return device_id in self._load_raw()
+        return self.snapshot().allows(device_id)
 
     def cert_pems(self) -> list[bytes]:
         return [item.cert_pem for item in self.list()]

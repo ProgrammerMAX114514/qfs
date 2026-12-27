@@ -2526,6 +2526,7 @@ def _load_catalog() -> None:
     _register("远端子路径不得包含保留名称：{path}", en="Remote subpath must not contain a reserved name: {path}", tw="遠端子路徑不得包含保留名稱：{path}", hk="遠端子路徑不得包含保留名稱：{path}")
     _register("远端无法保存配对信任信息。", en="The remote peer could not save pairing trust information.", tw="遠端無法儲存配對信任資訊。", hk="遠端無法儲存配對信任資訊。")
     _register("远端未提供可用的配对码。", en="The remote peer has no active pairing code.", tw="遠端未提供可用的配對碼。", hk="遠端未提供可用的配對碼。")
+    _register("信任状态不可读，已拒绝访问。", en="The trust state is unreadable; access was denied.", tw="信任狀態無法讀取，已拒絕存取。", hk="信任狀態無法讀取，已拒絕存取。")
     _register("远端端口无效：{port}", en="Invalid remote port: {port}", tw="遠端連接埠無效：{port}", hk="遠端連接埠無效：{port}")
     _register("远端连接已关闭。", en="The remote connection was closed.", tw="遠端連線已關閉。", hk="遠端連線已關閉。")
     _register("远端配对确认无效，可能遭遇中间人攻击。", en="Invalid pairing confirmation from the remote peer; a man-in-the-middle attack is possible.", tw="遠端配對確認無效，可能遭遇中間人攻擊。", hk="遠端配對確認無效，可能遭遇中間人攻擊。")

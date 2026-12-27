@@ -242,6 +242,27 @@ class ConnectionRegistry:
             close_socket(record.sock)
         return len(records)
 
+    def close_untrusted(self, trusted_ids: frozenset[str] | None) -> int:
+        """Close authenticated connections whose client is no longer trusted.
+
+        ``trusted_ids=None`` means the trust state is unreadable and every
+        authenticated connection must be closed (fail-closed).
+        """
+        to_close: list[Connection] = []
+        with self._lock:
+            for record in self._connections.values():
+                if record.closed or record.client_id is None:
+                    continue
+                if trusted_ids is None or record.client_id not in trusted_ids:
+                    to_close.append(record)
+            for record in to_close:
+                self._connections.pop(record.conn_id, None)
+                record.closed = True
+                record.cancel_event.set()
+        for record in to_close:
+            close_socket(record.sock)
+        return len(to_close)
+
     def close_idle(
         self,
         *,

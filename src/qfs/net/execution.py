@@ -250,6 +250,7 @@ class AgentExecution:
         body: bytes,
         cancel_event: threading.Event | None = None,
     ) -> "AgentExecution":
+        server.trusted.verify(client_id)
         alias = _require_str(params, "alias", max_len=128)
         subpath = _optional_str(params, "subpath", max_len=4096)
         raw_options = params.get("options")
@@ -466,6 +467,10 @@ class AgentExecution:
         if self._cancelled():
             raise RemoteError(tr("已取消。"), code="cancelled")
 
+    def _require_trusted(self) -> None:
+        """Refuse sensitive execution checkpoints after revocation."""
+        self.server.trusted.verify(self.client_id)
+
     # ---- per-stream protocol -------------------------------------------
 
     def send_response(
@@ -622,6 +627,7 @@ class AgentExecution:
             self._fail_stream(state, "size_mismatch")
             raise RemoteError(tr("远端上传数据长度不完整。"), code="size_mismatch")
         self._check_cancelled()
+        self._require_trusted()
         try:
             result = state.sink.finish()
         except DigestMismatchError as exc:
@@ -653,6 +659,9 @@ class AgentExecution:
     # ---- finalization ---------------------------------------------------
 
     def _record_result(self, status: str) -> dict[str, Any]:
+        if status == "completed":
+            # Re-check before any table update, deletion, or cleanup.
+            self._require_trusted()
         if self._finished:
             return self._summary_dict()
         self._finished = True
@@ -908,6 +917,8 @@ def serve_execution(
                         exc.code or "internal_error",
                         exc.args_data,
                     )
+                    if exc.code in ("unpaired", "trust_error"):
+                        return
                 except LockError:
                     execution.send_error(
                         message.stream_id,

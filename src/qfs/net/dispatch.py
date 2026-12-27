@@ -53,6 +53,7 @@ _REMOTE_ERROR_KEYS = {
     "unknown_operation": "远端不支持的操作：{operation}",
     "invalid_request": "远端请求格式无效。",
     "unpaired": "尚未与该远端设备配对。",
+    "trust_error": "信任状态不可读，已拒绝访问。",
     "internal_error": "远端内部错误。",
     "plan_invalid": "远端拒绝执行计划：存在未解决的路径类型冲突或无法安全移除的障碍。",
     "plan_mismatch": "远端重新生成的计划与发送端计划不一致，请重新运行。",
