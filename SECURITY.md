@@ -22,11 +22,11 @@ Please include: affected version (`qfs --version` output), reproduction steps or
 
 ## Security boundary summary
 
-- Remote connections use TLS 1.3 with mutual certificate authentication; first-time pairing binds certificate fingerprints through a one-time code and SPAKE2.
+- Remote connections use TLS 1.3 with mutual certificate authentication; first-time pairing binds certificate fingerprints through a one-time code and SPAKE2. Pairing confirmation attempts are budgeted per source address and invitation, malformed requests are rate-limited per source, and revoking a client disconnects active sessions and blocks execution checkpoints.
 - Remote roots are authorized as `ro` / `rw` / `full`; destructive operations require sender confirmation and are recorded in the audit log.
 - Portable snapshots and offline `.qfsnap` files are signed for integrity and origin only; **file names and paths are not encrypted**. Distribute them over trusted channels and compare device fingerprints manually.
 - Device private keys, certificates, and trust state live in per-user private state directories (`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`); they are never written to session files or general logs.
-- The agent is a foreground process with no auto-discovery, no periodic heartbeats, and no automatic reconnect. Do not expose the listening port to untrusted networks.
+- The agent is a foreground process with no auto-discovery and no automatic reconnect; capability-negotiated heartbeats are used only for liveness, and idle watchdogs close silent sessions and executions. Unauthenticated connections, TLS handshakes, pairing attempts, frame reassembly, and remote waits are bounded as documented in the README; an unreadable or corrupt trust store fails closed. Do not expose the listening port to untrusted networks.
 - `--delete`, `--force`, and especially `--no-quarantine` are destructive; verify the plan and target root before running, and keep backups of important destination data.
 
 ---
@@ -55,9 +55,9 @@ Beta 阶段仅当前版本线（`0.x`）提供安全修复；`1.0.0` 起按 SemV
 
 ## 安全边界摘要
 
-- 远端连接使用 TLS 1.3 双向证书认证；首次配对通过一次性配对码与 SPAKE2 绑定证书指纹。
+- 远端连接使用 TLS 1.3 双向证书认证；首次配对通过一次性配对码与 SPAKE2 绑定证书指纹。配对确认尝试按来源地址与邀请隔离预算，畸形请求按来源限流，撤销客户端会断开其活跃会话并阻断执行检查点。
 - 远端根目录按 `ro` / `rw` / `full` 分级授权，破坏性操作需发送端确认并记录审计日志。
 - 可移植快照与离线 `.qfsnap` 仅对完整性/来源签名，**不加密文件名或路径**；请通过可信渠道分发并人工核对设备指纹。
 - 设备私钥、证书与信任状态位于用户隔离状态目录（`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`）；不会写入会话文件或通用日志。
-- agent 为前台进程，无自动发现、无周期心跳、无自动重连；不要把监听端口暴露到不可信网络。
+- agent 为前台进程，无自动发现、无自动重连；能力协商心跳仅用于存活检测，空闲看门狗会关闭无活动会话与执行。未认证连接、TLS 握手、配对尝试、帧重组与远端等待均按 README 说明设置上限；信任状态不可读或损坏时按失败关闭处理。不要把监听端口暴露到不可信网络。
 - `--delete`、`--force`，尤其是 `--no-quarantine` 属于破坏性操作；执行前请核对计划与目标根，并为重要目标数据保留备份。
