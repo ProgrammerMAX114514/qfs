@@ -23,9 +23,10 @@ import pytest
 
 from qfs import cli, hashing
 from qfs.agent_config import AgentConfigStore
-from qfs.errors import RemoteError
+from qfs.errors import CancelledError, LockError, RemoteError
 from qfs.exclude import ExcludeRules
 from qfs.execution_store import unfinished_records
+from qfs.fs import locked_roots
 from qfs.models import Role
 from qfs.net.client import (
     RemoteSession,
@@ -41,7 +42,7 @@ from qfs.net.server import AgentServer
 from qfs.net.uri import parse_remote_target
 from qfs.planner import build_plan, plan_fingerprint
 from qfs.portable import from_hash_snapshot
-from qfs.remote_sync import prepare_remote_sync
+from qfs.remote_sync import execute_remote_prepared, prepare_remote_sync
 from qfs.sink import LocalFileSink
 from qfs.sync import SyncOptions
 
@@ -592,3 +593,67 @@ def test_remote_hash_streams_progress_and_runs_both_sides_in_parallel(
         assert dst_sink.events == []
         assert len(prepared.src_snapshot.entries) == 2
         assert prepared.plan.transfers
+
+
+def test_remote_sync_cancel_is_bounded_and_preserves_records(
+    tmp_path, monkeypatch
+) -> None:
+    with RemoteEnv(tmp_path, monkeypatch, "full") as env:
+        env.pair()
+        for index in range(6):
+            (env.src / f"f{index}.bin").write_bytes(bytes([index]) * 4096)
+        prepared = prepare_remote_sync(
+            str(env.src),
+            env.uri,
+            ExcludeRules(()),
+            SyncOptions(),
+            emit=lambda _line: None,
+        )
+        original = RemoteExecution.upload
+
+        def cancelling_upload(self, item, **kwargs):
+            control = kwargs.get("control")
+            if control is not None:
+                control.request_cancel()
+            return original(self, item, **kwargs)
+
+        monkeypatch.setattr(RemoteExecution, "upload", cancelling_upload)
+        started = time.monotonic()
+        with pytest.raises(CancelledError):
+            execute_remote_prepared(
+                prepared,
+                emit=lambda _line: None,
+                transfer_observer=lambda _control, _plan: None,
+            )
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0
+        assert _wait_until(lambda: unfinished_records(env.dst) == 1, timeout=2.0)
+        assert _wait_until(
+            lambda: _root_lock_free(env.dst), timeout=2.0
+        )
+        monkeypatch.setattr(RemoteExecution, "upload", original)
+        result = execute_remote_prepared(
+            prepared,
+            emit=lambda _line: None,
+            transfer_observer=lambda _control, _plan: None,
+        )
+        assert result.exit_code == 0
+        assert _files(env.dst) == _files(env.src)
+        assert unfinished_records(env.dst) == 0
+
+
+def _root_lock_free(root: Path) -> bool:
+    try:
+        with locked_roots([root]):
+            return True
+    except LockError:
+        return False
+
+
+def _wait_until(predicate, *, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()

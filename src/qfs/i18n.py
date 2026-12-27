@@ -2498,6 +2498,7 @@ def _load_catalog() -> None:
     _register("监听地址缺少主机名：{address}", en="Listen address is missing a host: {address}", tw="監聽位址缺少主機名稱：{address}", hk="監聽位址缺少主機名稱：{address}")
     _register("监听地址缺少端口：{address}", en="Listen address is missing a port: {address}", tw="監聽位址缺少連接埠：{address}", hk="監聽位址缺少連接埠：{address}")
     _register("等待远端响应超时。", en="Timed out waiting for the remote response.", tw="等待遠端回應逾時。", hk="等待遠端回應逾時。")
+    _register("向远端发送数据超时。", en="Timed out sending data to the remote peer.", tw="向遠端傳送資料逾時。", hk="向遠端傳送資料逾時。")
     _register("缺少设备身份，请先初始化或完成配对。", en="Device identity is missing; initialize it or complete pairing first.", tw="缺少裝置身分，請先初始化或完成配對。", hk="缺少裝置身分，請先初始化或完成配對。")
     _register("设备名称不能为空。", en="Device name cannot be empty.", tw="裝置名稱不能為空。", hk="裝置名稱不能為空。")
     _register("设备名称包含无效字符。", en="Device name contains invalid characters.", tw="裝置名稱包含無效字元。", hk="裝置名稱包含無效字元。")

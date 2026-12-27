@@ -830,11 +830,16 @@ def serve_execution(
     execution.transport = transport
     if record is not None:
         execution.cancel_event = record.cancel_event
+    activity = (
+        (lambda: server._registry.touch(record))
+        if record is not None
+        else None
+    )
     try:
         while True:
             if execution._cancelled():
                 break
-            message = transport.recv_message()
+            message = transport.recv_message(on_activity=activity)
             if record is not None:
                 server._registry.touch(record)
             busy = (

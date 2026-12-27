@@ -340,6 +340,7 @@ class AgentServer:
                     FrameType.CONTROL,
                     0,
                     pack_envelope({"type": "heartbeat"}),
+                    timeout=max(0.05, min(1.0, self.limits.heartbeat)),
                 )
             except (RemoteError, OSError):
                 self._registry.close_connection(record)
@@ -548,7 +549,6 @@ class AgentServer:
             record.client_id = client_id
             self._registry.set_transport(record, transport)
             self._registry.touch(record)
-            tls.settimeout(None)
             self._serve_session(transport, client_id, record=record)
         except (OSError, ssl.SSLError, RemoteError, ProtocolError):
             pass
@@ -568,9 +568,14 @@ class AgentServer:
         *,
         record: Connection | None = None,
     ) -> None:
+        activity = (
+            (lambda: self._registry.touch(record))
+            if record is not None
+            else None
+        )
         while not self._stop.is_set():
             try:
-                message = transport.recv_message()
+                message = transport.recv_message(on_activity=activity)
             except RemoteError:
                 return
             if record is not None:
@@ -852,11 +857,17 @@ class AgentServer:
             ok_header = dict(response_header)
             ok_header["ok"] = True
             try:
-                transport.send_message(
-                    FrameType.RESPONSE,
-                    message.stream_id,
-                    pack_envelope(ok_header, response_body),
+                busy = (
+                    self._registry.busy(record)
+                    if record is not None
+                    else nullcontext()
                 )
+                with busy:
+                    transport.send_message(
+                        FrameType.RESPONSE,
+                        message.stream_id,
+                        pack_envelope(ok_header, response_body),
+                    )
             except RemoteError:
                 return
             if record is not None:

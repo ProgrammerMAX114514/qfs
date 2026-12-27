@@ -21,10 +21,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from qfs.errors import PortableError, ProtocolError, RemoteError
+from qfs.errors import PortableError, RemoteError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.models import HashSnapshot, Role
+from qfs.net.dispatch import (
+    Dispatcher,
+    remote_error_from_code,
+)
 from qfs.net.identity import (
     Peer,
     PeerStore,
@@ -32,73 +36,29 @@ from qfs.net.identity import (
     ensure_private_dir,
     load_or_create_identity,
 )
+from qfs.net.limits import NetLimits
 from qfs.net.permissions import RootMode, mode_allows
 from qfs.portable import (
     decode_snapshot,
     to_hash_snapshot,
 )
-from qfs.net.protocol import (
-    FrameType,
-    Message,
-    pack_envelope,
-    unpack_envelope,
-)
 from qfs.net.transport import (
     ALPN_SESSION,
-    DEFAULT_CONNECT_TIMEOUT,
     MessageTransport,
     create_session_client_ssl_context,
     open_client_tls,
 )
 from qfs.net.uri import RemoteTarget
 
-_REMOTE_ERROR_KEYS = {
-    "permission_denied": "远端根“{root}”权限不足：需要 {required} 权限。",
-    "root_not_found": "远端不存在根别名：{alias}",
-    "invalid_root": "远端允许根目录无效：{alias}",
-    "invalid_target": "远端目标路径不存在或不是真实目录。",
-    "invalid_path": "远端路径无效。",
-    "missing_table": "远端缺少 {role} 角色哈希表，请先在目标端执行 qfs hash。",
-    "lock_busy": "远端目标正被其他操作占用：{root}",
-    "hash_failed": "远端哈希计算失败。",
-    "table_error": "远端哈希表读取失败。",
-    "unknown_operation": "远端不支持的操作：{operation}",
-    "invalid_request": "远端请求格式无效。",
-    "unpaired": "尚未与该远端设备配对。",
-    "internal_error": "远端内部错误。",
-    "plan_invalid": "远端拒绝执行计划：存在未解决的路径类型冲突或无法安全移除的障碍。",
-    "plan_mismatch": "远端重新生成的计划与发送端计划不一致，请重新运行。",
-    "stale_plan": "目标端哈希表在规划后发生变化，请重新运行。",
-    "unfinished_execution": (
-        "目标端存在未完成或失败的历史执行记录；"
-        "请重新哈希后再执行，不能复用旧表。"
-    ),
-    "insufficient_space": "远端目标可用空间不足：至少还需 {size}。",
-    "audit_failed": "无法写入审计日志，已拒绝执行。",
-    "create_dir_failed": "远端无法创建目标目录。",
-    "receive_prepare_failed": "远端无法准备接收文件。",
-    "invalid_job": "传输项与已确认的计划不一致。",
-    "digest_mismatch": "远端校验 BLAKE3 摘要不一致。",
-    "size_mismatch": "远端上传数据长度不完整。",
-    "commit_failed": "远端无法提交目标文件。",
-    "write_failed": "远端写入目标文件失败。",
-    "too_many_streams": "远端并发上传流过多，请稍后重试。",
-}
-
-
-def remote_error_from_code(
-    code: str, args: dict[str, Any] | None = None
-) -> RemoteError:
-    values = args or {}
-    template = _REMOTE_ERROR_KEYS.get(code)
-    if template is None:
-        message = tr("远端错误：{code}").format(code=code)
-    else:
-        try:
-            message = tr(template).format(**values)
-        except (KeyError, IndexError):
-            message = tr("远端错误：{code}").format(code=code)
-    return RemoteError(message, code=code, args=dict(values))
+__all__ = [
+    "RemoteSession",
+    "remote_check_permission",
+    "remote_error_from_code",
+    "remote_hash",
+    "remote_list_dir",
+    "remote_roots",
+    "remote_table_snapshot",
+]
 
 
 class RemoteSession:
@@ -109,9 +69,12 @@ class RemoteSession:
         target: RemoteTarget,
         *,
         client_state_dir_path: Path | None = None,
-        timeout: float = DEFAULT_CONNECT_TIMEOUT,
+        timeout: float | None = None,
+        limits: NetLimits | None = None,
+        negotiate: bool = True,
     ) -> None:
         self.target = target
+        self.limits = limits if limits is not None else NetLimits.from_env()
         state_dir = (
             ensure_private_dir(client_state_dir_path)
             if client_state_dir_path is not None
@@ -127,12 +90,15 @@ class RemoteSession:
         context = create_session_client_ssl_context(
             self.identity, [peer.cert_pem for peer in candidates]
         )
+        connect_timeout = (
+            self.limits.connect if timeout is None else float(timeout)
+        )
         self._tls = open_client_tls(
             context,
             target.host,
             target.port,
             expect_alpn=ALPN_SESSION,
-            timeout=timeout,
+            timeout=connect_timeout,
         )
         self._tls.settimeout(None)
         self.transport = MessageTransport(self._tls)
@@ -142,12 +108,18 @@ class RemoteSession:
         )
         peer = next((p for p in candidates if p.id == fingerprint), None)
         if peer is None:
-            self.close()
+            self.transport.close()
             raise RemoteError(
                 tr("远端证书与已配对设备不匹配。"), code="unpaired"
             )
         self.peer: Peer = peer
-        self._next_stream = 1
+        self.dispatcher = Dispatcher(self.transport, limits=self.limits)
+        if negotiate:
+            try:
+                self.dispatcher.negotiate()
+            except BaseException:
+                self.dispatcher.close()
+                raise
 
     def __enter__(self) -> "RemoteSession":
         return self
@@ -156,7 +128,7 @@ class RemoteSession:
         self.close()
 
     def close(self) -> None:
-        self.transport.close()
+        self.dispatcher.close()
 
     def call(
         self,
@@ -166,69 +138,18 @@ class RemoteSession:
         timeout: float | None = None,
         body: bytes = b"",
         progress: Callable[[dict[str, Any]], None] | None = None,
+        kind: str | None = None,
+        cancel_event: Any = None,
     ) -> tuple[dict[str, Any], bytes]:
-        stream_id = self._next_stream
-        self._next_stream += 2
-        request = pack_envelope({"op": op, "params": params}, body)
-        self.transport.send_message(FrameType.REQUEST, stream_id, request)
-        if timeout is not None:
-            self._tls.settimeout(timeout)
-        try:
-            while True:
-                message: Message = self.transport.recv_message()
-                if message.stream_id != stream_id:
-                    continue
-                if message.ftype is FrameType.CONTROL:
-                    if progress is not None:
-                        try:
-                            control_header, _control_body = unpack_envelope(
-                                message.payload
-                            )
-                        except ProtocolError:
-                            continue
-                        if (
-                            control_header.get("type")
-                            == "hash_progress"
-                        ):
-                            try:
-                                progress(control_header)
-                            except Exception:
-                                pass
-                    continue
-                if message.ftype is FrameType.ERROR:
-                    try:
-                        header, _body = unpack_envelope(message.payload)
-                    except ProtocolError:
-                        raise RemoteError(
-                            tr("远端错误：{code}").format(code="error_frame")
-                        ) from None
-                    error = header.get("error", {})
-                    code = str(error.get("code", "internal_error"))
-                    args = error.get("args", {})
-                    if not isinstance(args, dict):
-                        args = {}
-                    raise remote_error_from_code(code, args)
-                if message.ftype is not FrameType.RESPONSE:
-                    continue
-                try:
-                    header, body = unpack_envelope(message.payload)
-                except ProtocolError as exc:
-                    raise RemoteError(
-                        tr("远端响应格式无效。")
-                    ) from exc
-                if not header.get("ok", False):
-                    error = header.get("error", {})
-                    if not isinstance(error, dict):
-                        error = {}
-                    code = str(error.get("code", "internal_error"))
-                    args = error.get("args", {})
-                    if not isinstance(args, dict):
-                        args = {}
-                    raise remote_error_from_code(code, args)
-                return header, body
-        finally:
-            if timeout is not None:
-                self._tls.settimeout(None)
+        return self.dispatcher.call(
+            op,
+            params,
+            body=body,
+            progress=progress,
+            timeout=timeout,
+            kind=kind,
+            cancel_event=cancel_event,
+        )
 
 
 def remote_roots(session: RemoteSession) -> list[dict[str, str]]:

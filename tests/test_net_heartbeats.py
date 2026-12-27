@@ -33,7 +33,12 @@ from qfs.net.client import (
 from qfs.net.execution_client import RemoteExecution
 from qfs.net.identity import load_or_create_identity
 from qfs.net.limits import NetLimits
-from qfs.net.protocol import FrameType, pack_envelope, unpack_envelope
+from qfs.net.protocol import (
+    FrameType,
+    encode_message_frames,
+    pack_envelope,
+    unpack_envelope,
+)
 from qfs.net.transport import (
     ALPN_SESSION,
     MessageTransport,
@@ -231,7 +236,7 @@ def test_server_sends_heartbeats_during_busy_rpc_and_protects_idle_timeout(
             tls.close()
 
 
-def _prepared_execution(env: RemoteEnv):
+def _prepared_execution(env: RemoteEnv, *, negotiate: bool = True):
     rules = ExcludeRules(())
     src_snap = hashing.hash_root(env.src, Role.SRC, rules).snapshot
     with RemoteSession(
@@ -240,7 +245,11 @@ def _prepared_execution(env: RemoteEnv):
         remote_hash(session, env.target, Role.DST, rules)
         dst_snap = remote_table_snapshot(session, env.target, Role.DST)
     plan = build_plan(src_snap, dst_snap, delete=False)
-    session = RemoteSession(env.target, client_state_dir_path=env.client_state)
+    session = RemoteSession(
+        env.target,
+        client_state_dir_path=env.client_state,
+        negotiate=negotiate,
+    )
     return session, rules, src_snap, dst_snap, plan
 
 
@@ -258,7 +267,11 @@ def test_idle_execution_times_out_releases_root_lock_and_keeps_record(
     with RemoteEnv(tmp_path, monkeypatch, "full", limits=limits) as env:
         env.pair()
         (env.src / "a.txt").write_bytes(b"payload")
-        session, rules, src_snap, dst_snap, plan = _prepared_execution(env)
+        # negotiate=False models a legacy client without heartbeats so the
+        # server-side idle watchdog can fire.
+        session, rules, src_snap, dst_snap, plan = _prepared_execution(
+            env, negotiate=False
+        )
         execution = RemoteExecution.begin(
             session,
             target=env.target,
@@ -305,52 +318,36 @@ def test_client_heartbeats_keep_paused_execution_alive(
     )
     with RemoteEnv(tmp_path, monkeypatch, "full", limits=limits) as env:
         env.pair()
+        monkeypatch.setenv(
+            "QFS_NET_LIMITS",
+            '{"heartbeat": 0.04, "rpc_idle": 10.0, "hash_idle": 10.0}',
+        )
         session, rules, src_snap, dst_snap, plan = _prepared_execution(env)
-        header, _body = session.call(
-            "capabilities",
-            {
-                "client_features": [
-                    "heartbeat_v1",
-                    "client_heartbeat_v1",
-                ]
-            },
-        )
-        assert header["ok"] is True
-        execution = RemoteExecution.begin(
-            session,
-            target=env.target,
-            src_root=env.src,
-            rules=rules,
-            options=SyncOptions(),
-            src_snapshot=src_snap,
-            baseline_digest=from_hash_snapshot(dst_snap).content_digest.hex(),
-            plan_digest=plan_fingerprint(plan, []),
-            use_existing_tables=False,
-        )
-        stop = threading.Event()
-
-        def pulse() -> None:
-            while not stop.wait(0.04):
-                try:
-                    session.transport.send_message(
-                        FrameType.CONTROL,
-                        0,
-                        pack_envelope({"type": "heartbeat"}),
-                    )
-                except RemoteError:
-                    return
-
-        pulser = threading.Thread(target=pulse, daemon=True)
-        pulser.start()
         try:
+            assert session.dispatcher.negotiated is True
+            assert "client_heartbeat_v1" in session.dispatcher.features
+            execution = RemoteExecution.begin(
+                session,
+                target=env.target,
+                src_root=env.src,
+                rules=rules,
+                options=SyncOptions(),
+                src_snapshot=src_snap,
+                baseline_digest=from_hash_snapshot(dst_snap).content_digest.hex(),
+                plan_digest=plan_fingerprint(plan, []),
+                use_existing_tables=False,
+            )
+            # Idle for longer than exec_idle; the built-in client heartbeat
+            # thread must keep the execution connection alive.
             time.sleep(0.6)
             assert env.server._registry.count() >= 1
             summary = execution.finish()
             assert summary.get("exit_code") == 0
         finally:
-            stop.set()
-            pulser.join(1.0)
-            execution.close()
+            try:
+                execution.close()
+            except NameError:
+                pass
             session.close()
         assert _wait_until(lambda: unfinished_records(env.dst) == 0)
 
@@ -380,3 +377,38 @@ def test_delete_and_purge_check_cancellation_checkpoints(tmp_path) -> None:
     with pytest.raises(CancelledError):
         _purge_tree(tree, cancel_event=event)
     assert (tree / "nested" / "f.txt").exists()
+
+
+def test_server_activity_during_long_message_receive(tmp_path, monkeypatch) -> None:
+    limits = NetLimits(
+        handshake=1.0,
+        session_idle=0.2,
+        watchdog=0.03,
+        heartbeat=0.05,
+        stop_join=0.5,
+    )
+    with AgentEnv(tmp_path, monkeypatch, limits=limits) as env:
+        env.pair()
+        tls, transport = _raw_session(env)
+        transport.setTimeout(2.0)
+        try:
+            payload = pack_envelope(
+                {"op": "roots_list", "params": {"pad": "x" * 400}}
+            )
+            data = b"".join(
+                encode_message_frames(FrameType.REQUEST, 1, payload)
+            )
+            # Trickle the request over longer than session_idle; per-chunk
+            # activity must keep the session alive until the message completes.
+            for index in range(0, len(data), 16):
+                sent = tls.send(data[index : index + 16])
+                assert sent > 0
+                time.sleep(0.02)
+            started = time.monotonic()
+            header, _body = _wait_response(transport, 1)
+            assert header["ok"] is True
+            assert time.monotonic() - started < 1.5
+            assert env.server._registry.count() == 1
+        finally:
+            transport.close()
+            tls.close()

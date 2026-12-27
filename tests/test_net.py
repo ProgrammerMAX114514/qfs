@@ -460,7 +460,7 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
             ).encode("utf-8")
             transport.send_message(FrameType.CONTROL, 1, payload)
             # The client should abort before replying; wait briefly.
-            tls.settimeout(1.0)
+            transport.setTimeout(1.0)
             try:
                 transport.recv_message()
             except RemoteError:

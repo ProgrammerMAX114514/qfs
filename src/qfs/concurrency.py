@@ -200,6 +200,9 @@ class TaskPool:
         self._queue: queue.Queue[T] = queue.Queue(maxsize=max(2, self._maximum * 2))
         self._done = threading.Event()
         self._cond = threading.Condition()
+        self._pending_cond = threading.Condition()
+        self._pending = 0
+        self._abort = threading.Event()
         self._active = 0
         self._threads: list[threading.Thread] = []
         self._results: list = []
@@ -235,7 +238,7 @@ class TaskPool:
             thread = threading.Thread(
                 target=self._work,
                 name=f"qfs-worker-{index}",
-                daemon=False,
+                daemon=True,
             )
             self._threads.append(thread)
             thread.start()
@@ -267,15 +270,27 @@ class TaskPool:
                 if self._done.is_set():
                     return
                 continue
+            if self._abort.is_set():
+                self._finish_pending()
+                self._queue.task_done()
+                continue
             try:
                 weight = int(self._weight(job)) if self._weight is not None else 1
                 weight = max(1, weight)
             except Exception:
                 weight = 1
             with self._cond:
-                while self._active >= self._target:
+                while self._active >= self._target and not self._abort.is_set():
                     self._cond.wait(0.1)
-                self._active += 1
+                if self._abort.is_set():
+                    aborted = True
+                else:
+                    aborted = False
+                    self._active += 1
+            if aborted:
+                self._finish_pending()
+                self._queue.task_done()
+                continue
             try:
                 value = self._fn(job)
                 outcome = JobOutcome(item=job, value=value, error=None)
@@ -290,18 +305,72 @@ class TaskPool:
             with self._stats_lock:
                 self._completed_bytes += weight
                 self._completed_jobs += 1
+            self._finish_pending()
             self._queue.task_done()
 
-    def put(self, job: T) -> None:
-        self._queue.put(job)
+    def _finish_pending(self) -> None:
+        with self._pending_cond:
+            self._pending = max(0, self._pending - 1)
+            if self._pending == 0:
+                self._pending_cond.notify_all()
 
-    def drain(self) -> None:
-        self._queue.join()
+    def put(
+        self, job: T, *, cancel_event: threading.Event | None = None
+    ) -> bool:
+        reserved = False
+        try:
+            while True:
+                if self._abort.is_set():
+                    return False
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
+                if not reserved:
+                    with self._pending_cond:
+                        self._pending += 1
+                    reserved = True
+                try:
+                    self._queue.put(job, timeout=0.05)
+                except queue.Full:
+                    continue
+                reserved = False
+                return True
+        finally:
+            if reserved:
+                self._finish_pending()
 
-    def stop_workers(self) -> None:
+    def drain(self, timeout: float | None = None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        with self._pending_cond:
+            while self._pending > 0:
+                if deadline is None:
+                    self._pending_cond.wait()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    self._pending_cond.wait(remaining)
+            return True
+
+    def abort(self) -> None:
+        with self._cond:
+            self._abort.set()
+            self._done.set()
+            self._cond.notify_all()
+        # Queued jobs are discarded by workers (each adjusts the pending
+        # counter); running jobs unblock through the caller's cancellation.
+
+    def stop_workers(self, timeout: float | None = None) -> bool:
         self.finish_submission()
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
         for thread in list(self._threads):
-            thread.join()
+            if deadline is None:
+                thread.join()
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                thread.join(timeout=remaining)
+        return not any(thread.is_alive() for thread in self._threads)
 
     def results(self) -> list:
         with self._results_lock:

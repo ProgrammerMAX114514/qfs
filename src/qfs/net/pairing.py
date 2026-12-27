@@ -325,7 +325,7 @@ def server_pair_handshake(
     """Run the agent side of the pairing exchange on an ALPN pair socket."""
     transport = _pair_transport(tls)
     try:
-        tls.settimeout(timeout)
+        transport.setTimeout(timeout)
         offer = invitations.active_offer()
         if offer is None:
             _send_pair_error(transport, "no_invitation")
@@ -478,7 +478,7 @@ def pair_with_agent(
     )
     transport = _pair_transport(tls)
     try:
-        tls.settimeout(timeout)
+        transport.setTimeout(timeout)
         offer = _recv_control_json(transport)
         if offer.get("type") == "pair.error":
             raise RemoteError(
