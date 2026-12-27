@@ -20,12 +20,14 @@ import os
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from qfs.agent_config import AgentConfig, ResolvedTarget, resolve_target
 from qfs.errors import (
+    CancelledError,
     LockError,
     PlanError,
     PortableError,
@@ -187,6 +189,7 @@ class AgentExecution:
         fingerprint: str,
         exec_id: str,
         record: ExecutionRecord,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self.server = server
         self.client_id = client_id
@@ -204,6 +207,7 @@ class AgentExecution:
         self.fingerprint = fingerprint
         self.exec_id = exec_id
         self.record = record
+        self.cancel_event = cancel_event
         self.profile = default_profile()
         self.transport: MessageTransport | None = None
         self.lock_context: Any = None
@@ -244,7 +248,9 @@ class AgentExecution:
         client_id: str,
         params: dict[str, Any],
         body: bytes,
+        cancel_event: threading.Event | None = None,
     ) -> "AgentExecution":
+        server.trusted.verify(client_id)
         alias = _require_str(params, "alias", max_len=128)
         subpath = _optional_str(params, "subpath", max_len=4096)
         raw_options = params.get("options")
@@ -370,6 +376,7 @@ class AgentExecution:
                 fingerprint=fingerprint,
                 exec_id=exec_id,
                 record=record,
+                cancel_event=cancel_event,
             )
             execution.lock_context = lock_context
             try:
@@ -388,10 +395,13 @@ class AgentExecution:
             raise
 
     def _prepare(self) -> None:
+        self._check_cancelled()
         for item in self.plan.transfers:
             self._by_job[job_key_for(item.entry)] = item
         active_keys = set(self._by_job)
-        cleanup_orphan_partials(self.root, active_keys)
+        cleanup_orphan_partials(
+            self.root, active_keys, cancel_event=self.cancel_event
+        )
         try:
             self.server.audit.write(
                 operation="exec_begin",
@@ -409,11 +419,17 @@ class AgentExecution:
         if self.obstacles:
             if self.options.no_quarantine:
                 _delete_obstacles(
-                    self.root, self.dst_snapshot, self.obstacles
+                    self.root,
+                    self.dst_snapshot,
+                    self.obstacles,
+                    cancel_event=self.cancel_event,
                 )
             else:
                 self.run_dir, _records = _quarantine_obstacles(
-                    self.root, self.dst_snapshot, self.obstacles
+                    self.root,
+                    self.dst_snapshot,
+                    self.obstacles,
+                    cancel_event=self.cancel_event,
                 )
                 self.quarantine_id = (
                     self.run_dir.name if self.run_dir is not None else None
@@ -442,6 +458,18 @@ class AgentExecution:
                 "quarantine_id": self.quarantine_id or "",
             }
         )
+
+    def _cancelled(self) -> bool:
+        event = self.cancel_event
+        return event is not None and event.is_set()
+
+    def _check_cancelled(self) -> None:
+        if self._cancelled():
+            raise RemoteError(tr("已取消。"), code="cancelled")
+
+    def _require_trusted(self) -> None:
+        """Refuse sensitive execution checkpoints after revocation."""
+        self.server.trusted.verify(self.client_id)
 
     # ---- per-stream protocol -------------------------------------------
 
@@ -481,6 +509,7 @@ class AgentExecution:
         )
 
     def begin_stream(self, stream_id: int, params: dict[str, Any]) -> dict[str, Any]:
+        self._check_cancelled()
         if stream_id in self._active:
             raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
         if len(self._active) >= self.max_streams:
@@ -554,6 +583,7 @@ class AgentExecution:
         }
 
     def on_data(self, stream_id: int, payload: bytes) -> None:
+        self._check_cancelled()
         state = self._active.get(stream_id)
         if state is None:
             return
@@ -588,6 +618,7 @@ class AgentExecution:
         self.send_error(state.stream_id, code)
 
     def end_stream(self, stream_id: int, params: dict[str, Any]) -> dict[str, Any]:
+        self._check_cancelled()
         state = self._active.get(stream_id)
         if state is None:
             raise RemoteError(tr("远端没有对应的上传流。"), code="invalid_job")
@@ -595,6 +626,8 @@ class AgentExecution:
         if state.sent != int(entry.size or 0):
             self._fail_stream(state, "size_mismatch")
             raise RemoteError(tr("远端上传数据长度不完整。"), code="size_mismatch")
+        self._check_cancelled()
+        self._require_trusted()
         try:
             result = state.sink.finish()
         except DigestMismatchError as exc:
@@ -626,6 +659,9 @@ class AgentExecution:
     # ---- finalization ---------------------------------------------------
 
     def _record_result(self, status: str) -> dict[str, Any]:
+        if status == "completed":
+            # Re-check before any table update, deletion, or cleanup.
+            self._require_trusted()
         if self._finished:
             return self._summary_dict()
         self._finished = True
@@ -648,10 +684,31 @@ class AgentExecution:
             self.failures.append({"code": "table_update_failed"})
             table_error = True
         if status == "completed" and not self.failures and not table_error:
-            if self.options.delete and self.plan.deletions:
-                removed_keys, delete_failures, deleted_count, notes = _delete_extras(
-                    self.root, self.plan
+            cancelled = self._cancelled()
+            if cancelled:
+                self.failures.append(
+                    {"code": "delete_failed", "detail": tr("已取消。")}
                 )
+            elif self.options.delete and self.plan.deletions:
+                try:
+                    (
+                        removed_keys,
+                        delete_failures,
+                        deleted_count,
+                        notes,
+                    ) = _delete_extras(
+                        self.root,
+                        self.plan,
+                        cancel_event=self.cancel_event,
+                    )
+                except CancelledError:
+                    self.failures.append(
+                        {"code": "delete_failed", "detail": tr("已取消。")}
+                    )
+                    removed_keys = []
+                    delete_failures = []
+                    deleted_count = 0
+                    notes = []
                 self.deleted = deleted_count
                 for note in notes:
                     self.notes.append({"code": "delete_note", "detail": note})
@@ -671,7 +728,11 @@ class AgentExecution:
         if status == "completed" and not self.failures and table_error is False:
             if self.run_dir is not None:
                 try:
-                    _purge_tree(self.run_dir)
+                    _purge_tree(
+                        self.run_dir, cancel_event=self.cancel_event
+                    )
+                except CancelledError:
+                    self.failures.append({"code": "quarantine_purge_failed"})
                 except OSError:
                     self.failures.append({"code": "quarantine_purge_failed"})
             if not self.failures:
@@ -771,74 +832,105 @@ def serve_execution(
     server: Any,
     transport: MessageTransport,
     execution: AgentExecution,
+    *,
+    record: Any = None,
 ) -> None:
     """Serve file streams on a dedicated execution connection."""
     execution.transport = transport
+    if record is not None:
+        execution.cancel_event = record.cancel_event
+    activity = (
+        (lambda: server._registry.touch(record))
+        if record is not None
+        else None
+    )
     try:
         while True:
-            message = transport.recv_message()
-            if message.ftype is FrameType.DATA:
-                execution.on_data(message.stream_id, message.payload)
-                continue
-            if message.ftype is FrameType.CANCEL:
-                execution.cancel_stream(message.stream_id)
-                continue
-            if message.ftype is not FrameType.REQUEST:
-                continue
-            try:
-                header, body = unpack_envelope(message.payload)
-            except ProtocolError:
-                execution.send_error(message.stream_id, "invalid_request")
-                continue
-            if body:
-                execution.send_error(message.stream_id, "invalid_request")
-                continue
-            op = header.get("op")
-            params = header.get("params")
-            if not isinstance(op, str) or not isinstance(params, dict):
-                execution.send_error(message.stream_id, "invalid_request")
-                continue
-            try:
-                if op == "file_begin":
-                    response = execution.begin_stream(message.stream_id, params)
-                    execution.send_response(
-                        message.stream_id, {"ok": True, **response}
-                    )
-                elif op == "file_end":
-                    response = execution.end_stream(message.stream_id, params)
-                    execution.send_response(
-                        message.stream_id, {"ok": True, **response}
-                    )
-                elif op == "exec_finish":
-                    summary = execution.finish()
-                    execution.send_response(
-                        message.stream_id, {"ok": True, "summary": summary}
-                    )
-                    return
-                elif op == "exec_abort":
-                    summary = execution.abort()
-                    execution.send_response(
-                        message.stream_id, {"ok": True, "summary": summary}
-                    )
-                    return
-                else:
+            if execution._cancelled():
+                break
+            message = transport.recv_message(on_activity=activity)
+            if record is not None:
+                server._registry.touch(record)
+            busy = (
+                server._registry.busy(record)
+                if record is not None
+                else nullcontext()
+            )
+            with busy:
+                if message.ftype is FrameType.DATA:
+                    execution.on_data(message.stream_id, message.payload)
+                    continue
+                if message.ftype is FrameType.CANCEL:
+                    execution.cancel_stream(message.stream_id)
+                    continue
+                if message.ftype is not FrameType.REQUEST:
+                    continue
+                try:
+                    header, body = unpack_envelope(message.payload)
+                except ProtocolError:
+                    execution.send_error(message.stream_id, "invalid_request")
+                    continue
+                if body:
+                    execution.send_error(message.stream_id, "invalid_request")
+                    continue
+                op = header.get("op")
+                params = header.get("params")
+                if not isinstance(op, str) or not isinstance(params, dict):
+                    execution.send_error(message.stream_id, "invalid_request")
+                    continue
+                try:
+                    if op == "file_begin":
+                        response = execution.begin_stream(
+                            message.stream_id, params
+                        )
+                        execution.send_response(
+                            message.stream_id, {"ok": True, **response}
+                        )
+                    elif op == "file_end":
+                        response = execution.end_stream(
+                            message.stream_id, params
+                        )
+                        execution.send_response(
+                            message.stream_id, {"ok": True, **response}
+                        )
+                    elif op == "exec_finish":
+                        summary = execution.finish()
+                        execution.send_response(
+                            message.stream_id,
+                            {"ok": True, "summary": summary},
+                        )
+                        return
+                    elif op == "exec_abort":
+                        summary = execution.abort()
+                        execution.send_response(
+                            message.stream_id,
+                            {"ok": True, "summary": summary},
+                        )
+                        return
+                    else:
+                        execution.send_error(
+                            message.stream_id, "unknown_operation"
+                        )
+                except RemoteError as exc:
                     execution.send_error(
-                        message.stream_id, "unknown_operation"
+                        message.stream_id,
+                        exc.code or "internal_error",
+                        exc.args_data,
                     )
-            except RemoteError as exc:
-                execution.send_error(
-                    message.stream_id,
-                    exc.code or "internal_error",
-                    exc.args_data,
-                )
-            except LockError:
-                execution.send_error(
-                    message.stream_id, "lock_busy", {"root": execution.alias}
-                )
-            except TableError:
-                execution.send_error(message.stream_id, "table_error")
-            except Exception:
-                execution.send_error(message.stream_id, "internal_error")
+                    if exc.code in ("unpaired", "trust_error"):
+                        return
+                except LockError:
+                    execution.send_error(
+                        message.stream_id,
+                        "lock_busy",
+                        {"root": execution.alias},
+                    )
+                except TableError:
+                    execution.send_error(message.stream_id, "table_error")
+                except Exception:
+                    execution.send_error(
+                        message.stream_id, "internal_error"
+                    )
     except (RemoteError, OSError):
         pass
     finally:

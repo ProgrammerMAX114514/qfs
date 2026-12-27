@@ -6,6 +6,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- Capability negotiation and heartbeat frames between clients and agents, with per-source pairing attempt budgets, per-source malformed-request token buckets, and a `rate_limited` pairing error.
+- Configurable network limits via `QFS_NET_LIMITS` (connection caps, TLS handshake timeout, session and execution idle timeouts, RPC and long-operation deadlines, heartbeat interval, send-stall timeout, and legacy-agent timeouts).
+- Cross-process trust snapshots: revoked clients are disconnected from active sessions and rejected at execution checkpoints, and unreadable or corrupt trust state fails closed.
+
+### Changed
+
+- Agents cap simultaneous connections globally and per IP (plus pairing connections), enforce bounded TLS handshakes and idle watchdogs, serialize socket reads and writes for safe multiplexing, and close revoked or untrusted sessions; older clients without heartbeat negotiation keep working but are subject to idle timeouts.
+- The network protocol caps incomplete stream reassembly per stream and in total; pairing channels use tighter frame and message limits.
+- Execution cleanup and file replacement check cooperative cancellation checkpoints so aborted or disconnected runs release root locks without partial deletions.
+
 ### Fixed
 
 - Release asset staging copies only the wheel and sdist from `dist/python`, so uv's generated `.gitignore` is no longer uploaded as a release asset.

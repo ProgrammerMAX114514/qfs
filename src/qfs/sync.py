@@ -86,6 +86,11 @@ class QuarantineRecord:
     stored_path: Path
 
 
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError(tr("已取消。"))
+
+
 @dataclass(slots=True)
 class SyncResult:
     exit_code: int = 0
@@ -409,7 +414,10 @@ def _quarantine_obstacles(
     dst_root: Path,
     dst_snapshot: HashSnapshot,
     obstacles: list[Conflict],
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[Path | None, list[QuarantineRecord]]:
+    _check_cancelled(cancel_event)
     if not obstacles:
         return None, []
     base = ensure_state_subdir(dst_root, "quarantine")
@@ -419,6 +427,7 @@ def _quarantine_obstacles(
     ordered = sorted(obstacles, key=lambda c: c.rel_path)
     try:
         for index, conflict in enumerate(ordered):
+            _check_cancelled(cancel_event)
             dst_entry = dst_snapshot.entries.get(conflict.path_key)
             if dst_entry is None:
                 raise PlanError(
@@ -463,7 +472,7 @@ def _quarantine_obstacles(
                 os.rmdir(api_path(run_dir))
             except OSError:
                 pass
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        if isinstance(exc, (KeyboardInterrupt, SystemExit, CancelledError)):
             raise
         message = tr("隔离冲突障碍失败：{exc}").format(exc=exc)
         if restore_failed:
@@ -479,7 +488,10 @@ def _delete_obstacle_tree(
     rel_path: str,
     dst_snapshot: HashSnapshot,
     allowed_keys: set[str],
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> None:
+    _check_cancelled(cancel_event)
     raw = api_path(fs_join(dst_root, rel_path))
     try:
         st = os.lstat(raw)
@@ -510,7 +522,11 @@ def _delete_obstacle_tree(
             names = [child.name for child in iterator]
         for name in names:
             _delete_obstacle_tree(
-                dst_root, f"{rel_path}/{name}", dst_snapshot, allowed_keys
+                dst_root,
+                f"{rel_path}/{name}",
+                dst_snapshot,
+                allowed_keys,
+                cancel_event=cancel_event,
             )
         try:
             os.rmdir(raw)
@@ -541,12 +557,16 @@ def _delete_obstacles(
     dst_root: Path,
     dst_snapshot: HashSnapshot,
     obstacles: list[Conflict],
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> int:
+    _check_cancelled(cancel_event)
     if not obstacles:
         return 0
     allowed_keys = _obstacle_keys(dst_snapshot, obstacles)
     ordered = sorted(obstacles, key=lambda conflict: conflict.rel_path)
     for conflict in ordered:
+        _check_cancelled(cancel_event)
         dst_entry = dst_snapshot.entries.get(conflict.path_key)
         if dst_entry is None:
             raise PlanError(
@@ -556,7 +576,11 @@ def _delete_obstacles(
             )
         try:
             _delete_obstacle_tree(
-                dst_root, dst_entry.rel_path, dst_snapshot, allowed_keys
+                dst_root,
+                dst_entry.rel_path,
+                dst_snapshot,
+                allowed_keys,
+                cancel_event=cancel_event,
             )
         except OSError as exc:
             raise PlanError(
@@ -625,13 +649,17 @@ def _is_not_empty_error(exc: OSError) -> bool:
 def _delete_extras(
     dst_root: Path,
     plan: SyncPlan,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[str], list[str], int, list[str]]:
     removed_keys: list[str] = []
     failures: list[str] = []
     notes: list[str] = []
     deleted_actual = 0
+    _check_cancelled(cancel_event)
 
     for entry in sorted(plan.delete_files, key=lambda e: e.rel_path):
+        _check_cancelled(cancel_event)
         raw = api_path(fs_join(dst_root, entry.rel_path))
         try:
             st = os.lstat(raw)
@@ -676,6 +704,7 @@ def _delete_extras(
         reverse=True,
     )
     for entry in dirs:
+        _check_cancelled(cancel_event)
         raw = api_path(fs_join(dst_root, entry.rel_path))
         try:
             st = os.lstat(raw)
@@ -718,7 +747,10 @@ def _delete_extras(
     return removed_keys, failures, deleted_actual, notes
 
 
-def _purge_tree(path: Path) -> None:
+def _purge_tree(
+    path: Path, *, cancel_event: threading.Event | None = None
+) -> None:
+    _check_cancelled(cancel_event)
     raw = api_path(path)
     st = os.lstat(raw)
     if _stat_is_reparse(st):
@@ -731,7 +763,7 @@ def _purge_tree(path: Path) -> None:
         with os.scandir(raw) as iterator:
             names = [entry.name for entry in iterator]
         for name in names:
-            _purge_tree(path / name)
+            _purge_tree(path / name, cancel_event=cancel_event)
         os.rmdir(raw)
     else:
         os.unlink(raw)

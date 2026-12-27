@@ -25,7 +25,7 @@ import struct
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from spake2.spake2 import SPAKE2_A, SPAKE2_B, SPAKEError
@@ -45,6 +45,7 @@ from qfs.net.identity import (
     validate_device_certificate,
 )
 from qfs.net.protocol import FrameType
+from qfs.net.registry import normalize_peer_ip
 from qfs.net.transport import (
     ALPN_PAIR,
     MessageTransport,
@@ -57,6 +58,19 @@ _CODE_LENGTH = 10
 DEFAULT_TTL_SECONDS = 300.0
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_PAIR_TIMEOUT = 15.0
+PAIR_MAX_MESSAGE_BYTES = 1024 * 1024
+PAIR_MAX_FRAME_PAYLOAD = 64 * 1024
+PAIR_MAX_PARTIAL_STREAMS = 2
+
+
+def _pair_transport(tls: ssl.SSLSocket) -> MessageTransport:
+    return MessageTransport(
+        tls,
+        max_message_bytes=PAIR_MAX_MESSAGE_BYTES,
+        max_frame_payload=PAIR_MAX_FRAME_PAYLOAD,
+        max_partial_streams=PAIR_MAX_PARTIAL_STREAMS,
+        max_partial_bytes=PAIR_MAX_MESSAGE_BYTES,
+    )
 
 _SPAKE_ID_A = b"qfs-client"
 _SPAKE_ID_B = b"qfs-agent"
@@ -96,11 +110,25 @@ class _ActiveInvitation:
     invitation_id: str
     code: str
     expires_at: float
-    attempts_left: int
+    failures: dict[str, int] = field(default_factory=dict)
+    in_flight: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _MalformedBucket:
+    tokens: float
+    updated_at: float
 
 
 class PairingManager:
-    """In-memory one-time pairing codes with expiry and attempt limits."""
+    """In-memory one-time pairing codes with per-source attempt budgets.
+
+    Failed confirmation attempts are budgeted per normalized source address
+    for the active invitation: exhausting one source's budget never voids the
+    invitation for other sources. Malformed requests (bad framing, JSON,
+    fields, certificates or PAKE encoding) never touch the invitation budget
+    and are only limited by a per-source token bucket.
+    """
 
     def __init__(
         self,
@@ -110,21 +138,48 @@ class PairingManager:
         clock: Callable[[], float] = time.monotonic,
         code_factory: Callable[[], str] | None = None,
         id_factory: Callable[[], str] | None = None,
+        malformed_burst: int = 5,
+        malformed_refill_per_minute: float = 5.0,
+        max_sources: int = 4096,
+        malformed_ttl_seconds: float = 600.0,
     ) -> None:
         self._ttl = float(ttl_seconds)
         self._max_attempts = max(1, int(max_attempts))
         self._clock = clock
         self._code_factory = code_factory or self._random_code
         self._id_factory = id_factory or (lambda: secrets.token_hex(16))
+        self._malformed_burst = max(1, int(malformed_burst))
+        self._malformed_rate = max(0.0, float(malformed_refill_per_minute)) / 60.0
+        self._max_sources = max(1, int(max_sources))
+        self._malformed_ttl = max(1.0, float(malformed_ttl_seconds))
         self._lock = threading.Lock()
         self._active: _ActiveInvitation | None = None
         self._used: dict[str, float] = {}
+        self._malformed: dict[str, _MalformedBucket] = {}
 
     @staticmethod
     def _random_code() -> str:
         return "".join(
             secrets.choice(_CODE_ALPHABET) for _ in range(_CODE_LENGTH)
         )
+
+    @staticmethod
+    def _normalize_source(source: str) -> str:
+        return normalize_peer_ip(source)
+
+    def _prune_malformed_locked(self, now: float) -> None:
+        cutoff = now - self._malformed_ttl
+        for source, bucket in list(self._malformed.items()):
+            if bucket.updated_at < cutoff:
+                self._malformed.pop(source, None)
+
+    def _evict_oldest_malformed_locked(self) -> None:
+        if not self._malformed:
+            return
+        oldest = min(
+            self._malformed.items(), key=lambda item: item[1].updated_at
+        )[0]
+        self._malformed.pop(oldest, None)
 
     def _prune_locked(self, now: float) -> None:
         cutoff = now - self._ttl * 2
@@ -133,6 +188,18 @@ class PairingManager:
                 self._used.pop(invitation_id, None)
         if self._active is not None and now >= self._active.expires_at:
             self._active = None
+        self._prune_malformed_locked(now)
+
+    def _admit_error_locked(
+        self, active: _ActiveInvitation, source: str
+    ) -> str | None:
+        used = active.failures.get(source, 0) + active.in_flight.get(source, 0)
+        if used >= self._max_attempts:
+            return "invitation_expired"
+        tracked = set(active.failures) | set(active.in_flight)
+        if source not in tracked and len(tracked) >= self._max_sources:
+            return "invitation_expired"
+        return None
 
     def create_invitation(self) -> PairingInvitation:
         with self._lock:
@@ -145,7 +212,6 @@ class PairingManager:
                 invitation_id=invitation_id,
                 code=code,
                 expires_at=expires_at,
-                attempts_left=self._max_attempts,
             )
             return PairingInvitation(
                 invitation_id=invitation_id,
@@ -166,8 +232,11 @@ class PairingManager:
                 max(0.0, active.expires_at - now),
             )
 
-    def begin(self, invitation_id: str) -> tuple[str | None, str | None]:
-        """Return (normalized_code, error_code) without consuming."""
+    def begin(
+        self, invitation_id: str, *, source: str = "unknown"
+    ) -> tuple[str | None, str | None]:
+        """Return (normalized_code, error_code) without reserving."""
+        src = self._normalize_source(source)
         with self._lock:
             now = self._clock()
             self._prune_locked(now)
@@ -176,18 +245,94 @@ class PairingManager:
             active = self._active
             if active is None or active.invitation_id != invitation_id:
                 return None, "invitation_unavailable"
+            blocked = self._admit_error_locked(active, src)
+            if blocked is not None:
+                return None, blocked
             return active.code, None
 
-    def record_failure(self, invitation_id: str) -> None:
+    def reserve_attempt(
+        self, invitation_id: str, *, source: str = "unknown"
+    ) -> str | None:
+        """Atomically reserve one confirmation slot for source.
+
+        Returns None on success, otherwise the pairing error code.
+        """
+        src = self._normalize_source(source)
+        with self._lock:
+            now = self._clock()
+            self._prune_locked(now)
+            active = self._active
+            if active is None or active.invitation_id != invitation_id:
+                return "invitation_unavailable"
+            blocked = self._admit_error_locked(active, src)
+            if blocked is not None:
+                return blocked
+            active.in_flight[src] = active.in_flight.get(src, 0) + 1
+            return None
+
+    def release_attempt(
+        self,
+        invitation_id: str,
+        *,
+        source: str = "unknown",
+        failed: bool,
+    ) -> None:
+        """Release a reserved slot; failed=True charges the source budget."""
+        src = self._normalize_source(source)
+        with self._lock:
+            active = self._active
+            if active is None or active.invitation_id != invitation_id:
+                return
+            count = active.in_flight.get(src, 0)
+            if count > 1:
+                active.in_flight[src] = count - 1
+            else:
+                active.in_flight.pop(src, None)
+            if failed:
+                active.failures[src] = active.failures.get(src, 0) + 1
+
+    def record_failure(
+        self, invitation_id: str, *, source: str = "unknown"
+    ) -> None:
+        src = self._normalize_source(source)
         with self._lock:
             now = self._clock()
             self._prune_locked(now)
             active = self._active
             if active is None or active.invitation_id != invitation_id:
                 return
-            active.attempts_left -= 1
-            if active.attempts_left <= 0:
-                self._active = None
+            active.failures[src] = active.failures.get(src, 0) + 1
+
+    def allow_malformed(self, source: str) -> bool:
+        """Charge one token for a malformed request from source."""
+        src = self._normalize_source(source)
+        with self._lock:
+            now = self._clock()
+            self._prune_malformed_locked(now)
+            bucket = self._malformed.get(src)
+            if bucket is None:
+                if len(self._malformed) >= self._max_sources:
+                    self._evict_oldest_malformed_locked()
+                bucket = _MalformedBucket(
+                    tokens=float(self._malformed_burst), updated_at=now
+                )
+                self._malformed[src] = bucket
+            else:
+                elapsed = max(0.0, now - bucket.updated_at)
+                bucket.tokens = min(
+                    float(self._malformed_burst),
+                    bucket.tokens + elapsed * self._malformed_rate,
+                )
+                bucket.updated_at = now
+            if bucket.tokens >= 1.0:
+                bucket.tokens -= 1.0
+                return True
+            return False
+
+    def malformed_sources(self) -> int:
+        with self._lock:
+            self._prune_malformed_locked(self._clock())
+            return len(self._malformed)
 
     def consume(self, invitation_id: str) -> bool:
         with self._lock:
@@ -250,7 +395,9 @@ def _send_control_json(
 
 
 def _recv_control_json(
-    transport: MessageTransport, *, max_bytes: int = 1024 * 1024
+    transport: MessageTransport,
+    *,
+    max_bytes: int = PAIR_MAX_MESSAGE_BYTES,
 ) -> dict[str, object]:
     message = transport.recv_message()
     if message.ftype is not FrameType.CONTROL:
@@ -306,11 +453,12 @@ def server_pair_handshake(
     trusted_clients: TrustedClients,
     invitations: PairingManager,
     timeout: float = DEFAULT_PAIR_TIMEOUT,
+    source: str = "unknown",
 ) -> PairingOutcome:
     """Run the agent side of the pairing exchange on an ALPN pair socket."""
-    transport = MessageTransport(tls)
+    transport = _pair_transport(tls)
     try:
-        tls.settimeout(timeout)
+        transport.setTimeout(timeout)
         offer = invitations.active_offer()
         if offer is None:
             _send_pair_error(transport, "no_invitation")
@@ -334,24 +482,28 @@ def server_pair_handshake(
                 "pake_message": pake_server.hex(),
             },
         )
+
+        def malformed(code_text: str) -> PairingOutcome:
+            reply = (
+                code_text
+                if invitations.allow_malformed(source)
+                else "rate_limited"
+            )
+            _send_pair_error(transport, reply)
+            return PairingOutcome(False, error_code=reply)
+
         try:
             request = _recv_control_json(transport)
+        except ProtocolError:
+            return malformed("invalid_request")
         except RemoteError:
             return PairingOutcome(False, error_code="pairing_failed")
         if request.get("type") != "pair.request":
-            _send_pair_error(transport, "invalid_request")
-            return PairingOutcome(False, error_code="invalid_request")
+            return malformed("invalid_request")
         try:
-            req_invitation = _require_str(request, "invitation_id", max_length=128)
-            active_code, error_code = invitations.begin(req_invitation)
-            if error_code is not None or active_code is None:
-                _send_pair_error(transport, error_code or "invitation_unavailable")
-                return PairingOutcome(False, error_code=error_code)
-            if req_invitation != invitation_id or active_code != code:
-                _send_pair_error(transport, "invitation_unavailable")
-                return PairingOutcome(
-                    False, error_code="invitation_unavailable"
-                )
+            req_invitation = _require_str(
+                request, "invitation_id", max_length=128
+            )
             client_cert_text = _require_str(
                 request, "client_cert", max_length=65536
             )
@@ -360,19 +512,33 @@ def server_pair_handshake(
             pake_client = _require_hex(request, "pake_message", exact_bytes=None)
             confirm_client = _require_hex(request, "confirm", exact_bytes=32)
         except (ProtocolError, UnicodeEncodeError):
-            _send_pair_error(transport, "invalid_request")
-            invitations.record_failure(invitation_id)
-            return PairingOutcome(False, error_code="invalid_request")
+            return malformed("invalid_request")
+        active_code, error_code = invitations.begin(req_invitation, source=source)
+        if error_code is not None or active_code is None:
+            reply = error_code or "invitation_unavailable"
+            if reply == "invitation_unavailable" and not invitations.allow_malformed(source):
+                reply = "rate_limited"
+            _send_pair_error(transport, reply)
+            return PairingOutcome(False, error_code=reply)
+        if req_invitation != invitation_id or active_code != code:
+            _send_pair_error(transport, "invitation_unavailable")
+            return PairingOutcome(False, error_code="invitation_unavailable")
         try:
             from cryptography import x509
 
             client_cert = x509.load_pem_x509_certificate(client_cert_pem)
             validate_device_certificate(client_cert)
         except Exception:
-            _send_pair_error(transport, "invalid_certificate")
-            invitations.record_failure(invitation_id)
-            return PairingOutcome(False, error_code="invalid_certificate")
+            return malformed("invalid_certificate")
         client_fp = certificate_fingerprint(certificate_der(client_cert))
+        reserve_error = invitations.reserve_attempt(
+            invitation_id, source=source
+        )
+        if reserve_error is not None:
+            _send_pair_error(transport, reserve_error)
+            return PairingOutcome(
+                False, client_id=client_fp, error_code=reserve_error
+            )
         transcript = _pair_transcript(
             invitation_id=invitation_id,
             server_cert_fp=server_fp,
@@ -385,23 +551,31 @@ def server_pair_handshake(
         try:
             key = spake.finish(pake_client)
         except (SPAKEError, Exception):
-            invitations.record_failure(invitation_id)
-            _send_pair_error(transport, "pairing_failed")
-            return PairingOutcome(
-                False, client_id=client_fp, error_code="pairing_failed"
+            # Malformed PAKE encoding is refunded and only rate limited.
+            invitations.release_attempt(
+                invitation_id, source=source, failed=False
             )
+            return malformed("pairing_failed")
         expected_client = _confirmation(key, _CONFIRM_CLIENT_LABEL, transcript)
         if not hmac.compare_digest(expected_client, confirm_client):
-            invitations.record_failure(invitation_id)
+            invitations.release_attempt(
+                invitation_id, source=source, failed=True
+            )
             _send_pair_error(transport, "pairing_failed")
             return PairingOutcome(
                 False, client_id=client_fp, error_code="pairing_failed"
             )
         if not invitations.consume(invitation_id):
+            invitations.release_attempt(
+                invitation_id, source=source, failed=False
+            )
             _send_pair_error(transport, "invitation_used")
             return PairingOutcome(
                 False, client_id=client_fp, error_code="invitation_used"
             )
+        invitations.release_attempt(
+            invitation_id, source=source, failed=False
+        )
         try:
             trusted_clients.add(client_cert_pem)
         except RemoteError:
@@ -434,6 +608,7 @@ def pairing_error_text(code: str | None) -> str:
         "pairing_failed": tr("配对码错误或配对认证失败。"),
         "invalid_certificate": tr("设备证书无效，配对被拒绝。"),
         "invalid_request": tr("配对请求格式无效。"),
+        "rate_limited": tr("配对请求过于频繁，请稍后重试。"),
         "internal_error": tr("远端无法保存配对信任信息。"),
     }
     return mapping.get(code or "", tr("配对失败：{code}").format(code=code or "unknown"))
@@ -461,9 +636,9 @@ def pair_with_agent(
     tls = open_client_tls(
         context, host, port, expect_alpn=ALPN_PAIR, timeout=timeout
     )
-    transport = MessageTransport(tls)
+    transport = _pair_transport(tls)
     try:
-        tls.settimeout(timeout)
+        transport.setTimeout(timeout)
         offer = _recv_control_json(transport)
         if offer.get("type") == "pair.error":
             raise RemoteError(

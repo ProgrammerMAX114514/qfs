@@ -30,6 +30,7 @@ PROTOCOL_VERSION = 1
 MAX_FRAME_PAYLOAD = 1024 * 1024
 MAX_MESSAGE_BYTES = 300 * 1024 * 1024
 MAX_HEADER_BYTES = 1024 * 1024
+DEFAULT_MAX_PARTIAL_STREAMS = 16
 FLAG_MORE = 0x0001
 _ALLOWED_FLAGS = FLAG_MORE
 
@@ -139,42 +140,103 @@ class FrameDecoder:
 class MessageDecoder:
     """Reassemble multi-frame messages while supporting interleaved streams."""
 
-    def __init__(self, *, max_message_bytes: int = MAX_MESSAGE_BYTES) -> None:
+    def __init__(
+        self,
+        *,
+        max_message_bytes: int = MAX_MESSAGE_BYTES,
+        max_partial_streams: int = DEFAULT_MAX_PARTIAL_STREAMS,
+        max_partial_bytes: int | None = None,
+    ) -> None:
         self._frames = FrameDecoder()
         self._max_message_bytes = max(1, int(max_message_bytes))
+        self._max_partial_streams = max(1, int(max_partial_streams))
+        self._max_partial_bytes = max(
+            1,
+            int(
+                max_partial_bytes
+                if max_partial_bytes is not None
+                else self._max_message_bytes
+            ),
+        )
         self._partial: dict[int, tuple[FrameType, bytearray]] = {}
+        self._partial_bytes = 0
+
+    @property
+    def partial_streams(self) -> int:
+        return len(self._partial)
+
+    @property
+    def total_partial_bytes(self) -> int:
+        return self._partial_bytes
+
+    def _reset_partial(self) -> None:
+        self._partial.clear()
+        self._partial_bytes = 0
 
     def feed(self, data: bytes) -> list[Message]:
         messages: list[Message] = []
-        for frame in self._frames.feed(data):
-            if frame.flags & ~_ALLOWED_FLAGS:
-                raise ProtocolError(tr("协议帧包含不支持的标志。"))
-            if frame.ftype not in _MESSAGE_TYPES:
-                if frame.flags:
+        try:
+            for frame in self._frames.feed(data):
+                if frame.flags & ~_ALLOWED_FLAGS:
                     raise ProtocolError(tr("协议帧包含不支持的标志。"))
+                if frame.ftype not in _MESSAGE_TYPES:
+                    if frame.flags:
+                        raise ProtocolError(tr("协议帧包含不支持的标志。"))
+                    messages.append(
+                        Message(frame.ftype, frame.stream_id, frame.payload)
+                    )
+                    continue
+                state = self._partial.get(frame.stream_id)
+                if state is not None and state[0] is not frame.ftype:
+                    raise ProtocolError(tr("同一协议流上的消息类型不一致。"))
+                if state is None and not (frame.flags & FLAG_MORE):
+                    if len(frame.payload) > self._max_message_bytes:
+                        raise ProtocolError(tr("协议消息超过长度限制。"))
+                    messages.append(
+                        Message(
+                            frame.ftype,
+                            frame.stream_id,
+                            frame.payload,
+                        )
+                    )
+                    continue
+                if state is None:
+                    if len(self._partial) >= self._max_partial_streams:
+                        raise ProtocolError(
+                            tr("协议未完成消息流数量超过限制。")
+                        )
+                    old_len = 0
+                else:
+                    old_len = len(state[1])
+                new_len = old_len + len(frame.payload)
+                if new_len > self._max_message_bytes:
+                    raise ProtocolError(tr("协议消息超过长度限制。"))
+                if (
+                    self._partial_bytes - old_len + new_len
+                    > self._max_partial_bytes
+                ):
+                    raise ProtocolError(tr("协议未完成消息总缓冲超过限制。"))
+                if state is None:
+                    base_type = frame.ftype
+                    buffer = bytearray()
+                    self._partial_bytes += new_len
+                    self._partial[frame.stream_id] = (base_type, buffer)
+                else:
+                    base_type, buffer = state
+                    self._partial_bytes += len(frame.payload)
+                # Check limits above before extending so hostile input never
+                # forces an oversized allocation.
+                buffer.extend(frame.payload)
+                if frame.flags & FLAG_MORE:
+                    continue
+                popped = self._partial.pop(frame.stream_id)
+                self._partial_bytes -= len(popped[1])
                 messages.append(
-                    Message(frame.ftype, frame.stream_id, frame.payload)
+                    Message(base_type, frame.stream_id, bytes(buffer))
                 )
-                continue
-            state = self._partial.get(frame.stream_id)
-            if state is not None and state[0] is not frame.ftype:
-                raise ProtocolError(tr("同一协议流上的消息类型不一致。"))
-            if state is None:
-                buffer = bytearray()
-                base_type = frame.ftype
-            else:
-                base_type, buffer = state
-            buffer.extend(frame.payload)
-            if len(buffer) > self._max_message_bytes:
-                self._partial.pop(frame.stream_id, None)
-                raise ProtocolError(tr("协议消息超过长度限制。"))
-            if frame.flags & FLAG_MORE:
-                self._partial[frame.stream_id] = (base_type, buffer)
-                continue
-            self._partial.pop(frame.stream_id, None)
-            messages.append(
-                Message(base_type, frame.stream_id, bytes(buffer))
-            )
+        except ProtocolError:
+            self._reset_partial()
+            raise
         return messages
 
 

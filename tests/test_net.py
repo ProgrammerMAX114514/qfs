@@ -418,8 +418,15 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
     manager2.record_failure("inv-2")
     assert manager2.begin("inv-2") == ("ABCDEFGHJK", None)
     manager2.record_failure("inv-2")
-    assert manager2.begin("inv-2") == (None, "invitation_unavailable")
-    assert manager2.consume("inv-2") is False
+    assert manager2.begin("inv-2") == (None, "invitation_expired")
+    # Failures only block the source that made them; other sources keep
+    # their own budget and the invitation stays active.
+    assert manager2.begin("inv-2", source="10.0.0.9") == (
+        "ABCDEFGHJK",
+        None,
+    )
+    assert manager2.active_offer() is not None
+    assert manager2.consume("inv-2") is True
 
     # A server presenting a certificate fingerprint that differs from the
     # actual TLS certificate must be rejected before any client cert is sent.
@@ -460,7 +467,7 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
             ).encode("utf-8")
             transport.send_message(FrameType.CONTROL, 1, payload)
             # The client should abort before replying; wait briefly.
-            tls.settimeout(1.0)
+            transport.setTimeout(1.0)
             try:
                 transport.recv_message()
             except RemoteError:
@@ -483,3 +490,139 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
         )
     thread.join(3)
     assert PeerStore(tmp_path / "client2").list() == []
+
+
+def test_message_decoder_partial_stream_and_byte_limits() -> None:
+    decoder = MessageDecoder(
+        max_message_bytes=2000,
+        max_partial_streams=2,
+        max_partial_bytes=700,
+    )
+    first = encode_frame(
+        Frame(FrameType.CONTROL, 1, b"a" * 400, flags=FLAG_MORE)
+    )
+    second = encode_frame(
+        Frame(FrameType.CONTROL, 1, b"b" * 400, flags=FLAG_MORE)
+    )
+    assert decoder.feed(first) == []
+    assert decoder.partial_streams == 1
+    assert decoder.total_partial_bytes == 400
+    with pytest.raises(ProtocolError):
+        decoder.feed(second)
+    assert decoder.partial_streams == 0
+    assert decoder.total_partial_bytes == 0
+
+    streams = MessageDecoder(
+        max_message_bytes=100,
+        max_partial_streams=2,
+        max_partial_bytes=100,
+    )
+    for stream_id in (1, 2):
+        assert streams.feed(
+            encode_frame(
+                Frame(FrameType.CONTROL, stream_id, b"x", flags=FLAG_MORE)
+            )
+        ) == []
+    assert streams.partial_streams == 2
+    with pytest.raises(ProtocolError):
+        streams.feed(
+            encode_frame(
+                Frame(FrameType.CONTROL, 3, b"x", flags=FLAG_MORE)
+            )
+        )
+    assert streams.partial_streams == 0
+    assert streams.total_partial_bytes == 0
+
+    complete = MessageDecoder(max_message_bytes=16)
+    with pytest.raises(ProtocolError):
+        complete.feed(
+            encode_frame(Frame(FrameType.CONTROL, 1, b"x" * 17))
+        )
+    assert complete.partial_streams == 0
+    assert complete.total_partial_bytes == 0
+
+
+def test_message_transport_propagates_partial_limits() -> None:
+    left, right = socket.socketpair()
+    transport = MessageTransport(
+        left,
+        max_message_bytes=2048,
+        max_frame_payload=512,
+        max_partial_streams=2,
+        max_partial_bytes=700,
+    )
+    try:
+        right.sendall(
+            encode_frame(
+                Frame(FrameType.CONTROL, 1, b"a" * 400, flags=FLAG_MORE)
+            )
+        )
+        right.sendall(
+            encode_frame(
+                Frame(FrameType.CONTROL, 1, b"b" * 400, flags=FLAG_MORE)
+            )
+        )
+        with pytest.raises(ProtocolError):
+            transport.recv_message()
+        assert transport._decoder.partial_streams == 0
+        assert transport._decoder.total_partial_bytes == 0
+    finally:
+        transport.close()
+        right.close()
+
+    left2, right2 = socket.socketpair()
+    transport2 = MessageTransport(
+        left2, max_message_bytes=100, max_partial_streams=2
+    )
+    try:
+        for stream_id in (1, 2, 3):
+            right2.sendall(
+                encode_frame(
+                    Frame(
+                        FrameType.CONTROL,
+                        stream_id,
+                        b"x" * 10,
+                        flags=FLAG_MORE,
+                    )
+                )
+            )
+        with pytest.raises(ProtocolError):
+            transport2.recv_message()
+        assert transport2._decoder.partial_streams == 0
+    finally:
+        transport2.close()
+        right2.close()
+
+
+def test_pairing_transport_uses_restricted_message_limits() -> None:
+    from qfs.net.pairing import (
+        PAIR_MAX_FRAME_PAYLOAD,
+        PAIR_MAX_MESSAGE_BYTES,
+        PAIR_MAX_PARTIAL_STREAMS,
+        _pair_transport,
+    )
+
+    left, right = socket.socketpair()
+    transport = _pair_transport(left)
+    try:
+        assert transport._max_message_bytes == PAIR_MAX_MESSAGE_BYTES
+        assert transport._max_frame_payload == PAIR_MAX_FRAME_PAYLOAD
+        assert (
+            transport._decoder._max_partial_streams
+            == PAIR_MAX_PARTIAL_STREAMS
+        )
+        frames = encode_message_frames(
+            FrameType.CONTROL,
+            1,
+            b"x" * (PAIR_MAX_MESSAGE_BYTES + 1),
+            max_frame_payload=PAIR_MAX_FRAME_PAYLOAD,
+            max_message_bytes=PAIR_MAX_MESSAGE_BYTES + PAIR_MAX_FRAME_PAYLOAD,
+        )
+        with pytest.raises(ProtocolError):
+            for frame in frames:
+                transport._decoder.feed(frame)
+        assert transport._decoder.partial_streams == 0
+        assert transport._decoder.total_partial_bytes == 0
+    finally:
+        transport.close()
+        right.close()

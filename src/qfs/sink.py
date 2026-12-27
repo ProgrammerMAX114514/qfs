@@ -25,7 +25,7 @@ from pathlib import Path
 
 import blake3
 
-from qfs.errors import RootError, TransferError
+from qfs.errors import CancelledError, RootError, TransferError
 from qfs.fs import (
     _stat_is_reparse,
     api_path,
@@ -222,9 +222,14 @@ def _is_job_artifact(name: str) -> bool:
 
 
 def cleanup_orphan_partials(
-    dst_root: Path, active_job_keys: set[str]
+    dst_root: Path,
+    active_job_keys: set[str],
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> list[str]:
     """Remove qfs-owned partial artifacts that no pending job references."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError(tr("已取消。"))
     try:
         partial_dir = ensure_state_subdir(dst_root, "partial")
     except RootError:
@@ -236,6 +241,8 @@ def cleanup_orphan_partials(
     except OSError:
         return removed
     for name in names:
+        if cancel_event is not None and cancel_event.is_set():
+            raise CancelledError(tr("已取消。"))
         if not _is_job_artifact(name):
             continue
         stem = name.split(".", 1)[0]

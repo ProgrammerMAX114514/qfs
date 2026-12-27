@@ -2471,6 +2471,8 @@ def _load_catalog() -> None:
     _register("协议消息头被截断。", en="Protocol message header is truncated.", tw="協定訊息標頭被截斷。", hk="協定訊息標頭被截斷。")
     _register("协议消息头超过长度限制。", en="Protocol message header exceeds the size limit.", tw="協定訊息標頭超過長度限制。", hk="協定訊息標頭超過長度限制。")
     _register("协议消息超过长度限制。", en="Protocol message exceeds the size limit.", tw="協定訊息超過長度限制。", hk="協定訊息超過長度限制。")
+    _register("协议未完成消息流数量超过限制。", en="Too many incomplete protocol message streams.", tw="協定未完成訊息串流數量超過限制。", hk="協定未完成訊息串流數量超過限制。")
+    _register("协议未完成消息总缓冲超过限制。", en="Incomplete protocol message buffers exceed the total limit.", tw="協定未完成訊息總緩衝超過限制。", hk="協定未完成訊息總緩衝超過限制。")
     _register("同一协议流上的消息类型不一致。", en="Inconsistent message types on the same protocol stream.", tw="同一協定流上的訊息類型不一致。", hk="同一協定流上的訊息類型不一致。")
     _register("向远端发送数据失败：{error}", en="Failed to send data to the remote peer: {error}", tw="向遠端傳送資料失敗：{error}", hk="向遠端傳送資料失敗：{error}")
     _register("尚未与该远端设备配对。", en="This remote device has not been paired yet.", tw="尚未與該遠端裝置配對。", hk="尚未與該遠端裝置配對。")
@@ -2496,6 +2498,7 @@ def _load_catalog() -> None:
     _register("监听地址缺少主机名：{address}", en="Listen address is missing a host: {address}", tw="監聽位址缺少主機名稱：{address}", hk="監聽位址缺少主機名稱：{address}")
     _register("监听地址缺少端口：{address}", en="Listen address is missing a port: {address}", tw="監聽位址缺少連接埠：{address}", hk="監聽位址缺少連接埠：{address}")
     _register("等待远端响应超时。", en="Timed out waiting for the remote response.", tw="等待遠端回應逾時。", hk="等待遠端回應逾時。")
+    _register("向远端发送数据超时。", en="Timed out sending data to the remote peer.", tw="向遠端傳送資料逾時。", hk="向遠端傳送資料逾時。")
     _register("缺少设备身份，请先初始化或完成配对。", en="Device identity is missing; initialize it or complete pairing first.", tw="缺少裝置身分，請先初始化或完成配對。", hk="缺少裝置身分，請先初始化或完成配對。")
     _register("设备名称不能为空。", en="Device name cannot be empty.", tw="裝置名稱不能為空。", hk="裝置名稱不能為空。")
     _register("设备名称包含无效字符。", en="Device name contains invalid characters.", tw="裝置名稱包含無效字元。", hk="裝置名稱包含無效字元。")
@@ -2523,6 +2526,7 @@ def _load_catalog() -> None:
     _register("远端子路径不得包含保留名称：{path}", en="Remote subpath must not contain a reserved name: {path}", tw="遠端子路徑不得包含保留名稱：{path}", hk="遠端子路徑不得包含保留名稱：{path}")
     _register("远端无法保存配对信任信息。", en="The remote peer could not save pairing trust information.", tw="遠端無法儲存配對信任資訊。", hk="遠端無法儲存配對信任資訊。")
     _register("远端未提供可用的配对码。", en="The remote peer has no active pairing code.", tw="遠端未提供可用的配對碼。", hk="遠端未提供可用的配對碼。")
+    _register("信任状态不可读，已拒绝访问。", en="The trust state is unreadable; access was denied.", tw="信任狀態無法讀取，已拒絕存取。", hk="信任狀態無法讀取，已拒絕存取。")
     _register("远端端口无效：{port}", en="Invalid remote port: {port}", tw="遠端連接埠無效：{port}", hk="遠端連接埠無效：{port}")
     _register("远端连接已关闭。", en="The remote connection was closed.", tw="遠端連線已關閉。", hk="遠端連線已關閉。")
     _register("远端配对确认无效，可能遭遇中间人攻击。", en="Invalid pairing confirmation from the remote peer; a man-in-the-middle attack is possible.", tw="遠端配對確認無效，可能遭遇中間人攻擊。", hk="遠端配對確認無效，可能遭遇中間人攻擊。")
@@ -2538,6 +2542,7 @@ def _load_catalog() -> None:
     _register("配对码错误或配对认证失败。", en="Incorrect pairing code or pairing authentication failed.", tw="配對碼錯誤或配對認證失敗。", hk="配對碼錯誤或配對認證失敗。")
     _register("配对请求不可用或已失效。", en="The pairing request is unavailable or no longer valid.", tw="配對請求不可用或已失效。", hk="配對請求不可用或已失效。")
     _register("配对请求格式无效。", en="Invalid pairing request format.", tw="配對請求格式無效。", hk="配對請求格式無效。")
+    _register("配对请求过于频繁，请稍后重试。", en="Too many pairing requests; please try again later.", tw="配對請求過於頻繁，請稍後重試。", hk="配對請求過於頻繁，請稍後重試。")
     _register("配对阶段收到意外的协议消息。", en="Unexpected protocol message during pairing.", tw="配對階段收到意外的協定訊息。", hk="配對階段收到意外的協定訊息。")
 
     # ---- agent CLI, remote preview, and remote errors ----

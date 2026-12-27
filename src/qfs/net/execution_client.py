@@ -51,6 +51,17 @@ if TYPE_CHECKING:
     from qfs.control import TransferControl
 
 
+def _cancel_check(control: "TransferControl | None"):
+    if control is None:
+        return None
+
+    def check() -> None:
+        if control.cancelled:
+            raise CancelledError(tr("传输已取消。"))
+
+    return check
+
+
 class _Channel:
     def __init__(self, execution: "RemoteExecution", stream_id: int) -> None:
         self.execution = execution
@@ -60,6 +71,7 @@ class _Channel:
         self.committed = 0
         self._responses: deque[tuple[dict[str, Any], bytes]] = deque()
         self._error: BaseException | None = None
+        self._abandoned = False
 
     def feed(self, message: Message) -> None:
         if message.ftype is FrameType.CONTROL:
@@ -119,38 +131,77 @@ class _Channel:
         with self._cond:
             self._cond.notify_all()
 
-    def send_request(self, op: str, params: dict[str, Any]) -> None:
+    def send_request(
+        self,
+        op: str,
+        params: dict[str, Any],
+        *,
+        control: "TransferControl | None" = None,
+    ) -> None:
         self.execution._send_message(
             FrameType.REQUEST,
             self.stream_id,
             pack_envelope({"op": op, "params": params}),
+            check=_cancel_check(control),
         )
 
-    def wait_response(self) -> tuple[dict[str, Any], bytes]:
-        with self._cond:
-            while True:
+    def _check_deadline(self, kind: str, started: float) -> None:
+        dispatcher = self.execution.dispatcher
+        now = dispatcher.now()
+        base = max(dispatcher.last_activity, started)
+        if now - base >= dispatcher.idle_limit(kind):
+            error = RemoteError(tr("等待远端响应超时。"), code="timeout")
+            dispatcher.fail(error)
+            raise error
+
+    def wait_response(
+        self,
+        *,
+        control: "TransferControl | None" = None,
+        kind: str = "rpc",
+    ) -> tuple[dict[str, Any], bytes]:
+        started = self.execution.dispatcher.now()
+        while True:
+            if control is not None:
+                control.checkpoint()
+            with self._cond:
                 if self._responses:
                     return self._responses.popleft()
                 if self._error is not None:
                     raise self._error
-                fatal = self.execution._fatal
+                fatal = self.execution.dispatcher.fatal
                 if fatal is not None:
                     raise fatal
-                self._cond.wait(0.05)
+            self._check_deadline(kind, started)
+            with self._cond:
+                if (
+                    not self._responses
+                    and self._error is None
+                    and self.execution.dispatcher.fatal is None
+                ):
+                    self._cond.wait(0.05)
 
     def wait_credit(self, control: "TransferControl | None") -> int:
+        started = self.execution.dispatcher.now()
         while True:
             if control is not None:
                 control.checkpoint()
             with self._cond:
                 if self._error is not None:
                     raise self._error
-                fatal = self.execution._fatal
+                fatal = self.execution.dispatcher.fatal
                 if fatal is not None:
                     raise fatal
                 if self.credit > 0:
                     return self.credit
-                self._cond.wait(0.05)
+            self._check_deadline("rpc", started)
+            with self._cond:
+                if (
+                    self.credit <= 0
+                    and self._error is None
+                    and self.execution.dispatcher.fatal is None
+                ):
+                    self._cond.wait(0.05)
 
     def consume_credit(self, amount: int) -> None:
         with self._cond:
@@ -171,21 +222,20 @@ class RemoteExecution:
     ) -> None:
         self.session = session
         self.transport = session.transport
+        self.dispatcher = session.dispatcher
         self.target = target
         self.src_root = src_root
         self.exec_id = exec_id
         self.plan_digest = plan_digest
         self._lock = threading.Lock()
         self._channels: dict[int, _Channel] = {}
-        self._next_stream = session._next_stream
-        session._next_stream += 2 * 65536
-        self._fatal: BaseException | None = None
+        self._next_stream = self.dispatcher.allocate_stream_block(65536)
         self._done = False
         self._closed = False
-        self._reader = threading.Thread(
-            target=self._read_loop, name="qfs-exec-reader", daemon=True
-        )
-        self._reader.start()
+
+    @property
+    def _fatal(self) -> BaseException | None:
+        return self.dispatcher.fatal
 
     @classmethod
     def begin(
@@ -235,57 +285,42 @@ class RemoteExecution:
             plan_digest=plan_digest,
         )
 
-    # ---- transport and reader -------------------------------------------
+    # ---- transport ------------------------------------------------------
 
     def _send_message(
-        self, ftype: FrameType, stream_id: int, payload: bytes
+        self,
+        ftype: FrameType,
+        stream_id: int,
+        payload: bytes,
+        *,
+        check=None,
     ) -> None:
-        fatal = self._fatal
-        if fatal is not None:
-            raise fatal
-        self.transport.send_message(ftype, stream_id, payload)
-
-    def _read_loop(self) -> None:
-        try:
-            while not self._done:
-                message = self.transport.recv_message()
-                with self._lock:
-                    channel = self._channels.get(message.stream_id)
-                if channel is not None:
-                    channel.feed(message)
-        except RemoteError as exc:
-            if not self._done:
-                with self._lock:
-                    if self._fatal is None:
-                        self._fatal = exc
-                    channels = list(self._channels.values())
-                for channel in channels:
-                    channel.set_error(exc)
-        except Exception as exc:
-            if not self._done:
-                error = RemoteError(
-                    tr("远端连接处理失败：{error}").format(error=exc)
-                )
-                with self._lock:
-                    if self._fatal is None:
-                        self._fatal = error
-                    channels = list(self._channels.values())
-                for channel in channels:
-                    channel.set_error(error)
+        self.dispatcher.send_message(
+            ftype, stream_id, payload, check=check
+        )
 
     def _new_channel(self) -> _Channel:
         with self._lock:
-            if self._fatal is not None:
-                raise self._fatal
+            fatal = self.dispatcher.fatal
+            if fatal is not None:
+                raise fatal
+            if self._done:
+                raise RemoteError(tr("远端连接已关闭。"))
             stream_id = self._next_stream
             self._next_stream += 2
             channel = _Channel(self, stream_id)
             self._channels[stream_id] = channel
-            return channel
+        try:
+            self.dispatcher.attach(stream_id, channel)
+        except BaseException:
+            self._drop_channel(stream_id)
+            raise
+        return channel
 
     def _drop_channel(self, stream_id: int) -> None:
         with self._lock:
             self._channels.pop(stream_id, None)
+        self.dispatcher.detach(stream_id)
 
     # ---- file upload ----------------------------------------------------
 
@@ -350,8 +385,9 @@ class RemoteExecution:
                         "overwrite": bool(item.overwrite),
                         "target_rel_path": item.target_rel_path or entry.rel_path,
                     },
+                    control=control,
                 )
-                header, _body = channel.wait_response()
+                header, _body = channel.wait_response(control=control)
                 offset = header.get("offset")
                 credit = header.get("credit")
                 if (
@@ -395,14 +431,15 @@ class RemoteExecution:
                                 control.checkpoint()
                             channel.consume_credit(len(chunk))
                             try:
-                                self.transport.send_frame(
+                                self.dispatcher.send_frame(
                                     Frame(
                                         ftype=FrameType.DATA,
                                         stream_id=channel.stream_id,
                                         payload=chunk,
-                                    )
+                                    ),
+                                    check=_cancel_check(control),
                                 )
-                            except RemoteError:
+                            except (RemoteError, CancelledError):
                                 raise
                             except Exception as exc:
                                 raise TransferError(
@@ -416,8 +453,8 @@ class RemoteExecution:
                                 control.set_progress(token, sent, len(chunk))
                     finally:
                         handle.close()
-                channel.send_request("file_end", {})
-                header, _body = channel.wait_response()
+                channel.send_request("file_end", {}, control=control)
+                header, _body = channel.wait_response(control=control)
                 raw_entry = header.get("entry")
                 if not isinstance(raw_entry, dict):
                     raise RemoteError(tr("远端响应格式无效。"))
@@ -450,6 +487,8 @@ class RemoteExecution:
                     "root_not_found",
                     "invalid_job",
                     "invalid_request",
+                    "unpaired",
+                    "trust_error",
                 ):
                     raise
                 if attempt >= retries:
@@ -495,7 +534,7 @@ class RemoteExecution:
         channel = self._new_channel()
         try:
             channel.send_request(op, params)
-            header, _body = channel.wait_response()
+            header, _body = channel.wait_response(kind="long")
             summary = header.get("summary")
             if not isinstance(summary, dict):
                 raise RemoteError(tr("远端响应格式无效。"))
@@ -521,10 +560,14 @@ class RemoteExecution:
         self._done = True
         with self._lock:
             channels = list(self._channels.values())
+            self._channels.clear()
         for channel in channels:
+            self.dispatcher.detach(channel.stream_id)
             channel.wake()
-        if self._reader.is_alive():
-            self._reader.join(timeout=0.5)
+
+    def cancel(self) -> None:
+        """Abort the connection so cancelled or stuck workers unblock."""
+        self.dispatcher.fail(CancelledError(tr("传输已取消。")))
 
 
 def _entry_from_wire(raw: dict[str, Any]) -> Entry:

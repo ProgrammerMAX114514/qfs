@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -577,6 +578,16 @@ class _ListConsole:
         self._emit(line)
 
 
+class _CancelFlag:
+    """Event-like adaptor exposing TransferControl cancellation to TaskPool."""
+
+    def __init__(self, control: TransferControl) -> None:
+        self._control = control
+
+    def is_set(self) -> bool:
+        return self._control.cancelled
+
+
 def execute_remote_prepared(
     prepared: RemotePrepared,
     *,
@@ -690,30 +701,55 @@ def _run_remote_transfer(
         control.start_monitor()
         if dashboard is not None:
             dashboard.start()
+        stop_join = float(execution.dispatcher.limits.stop_join)
+        cancel_flag = _CancelFlag(control)
         interrupted = False
         try:
             for item in plan.transfers:
                 if control.cancelled:
                     break
-                pool.put(item)
+                if not pool.put(item, cancel_event=cancel_flag):  # type: ignore[arg-type]
+                    break
         except KeyboardInterrupt:
             interrupted = True
             control.request_cancel()
         finally:
             pool.finish_submission()
-        try:
-            pool.drain()
-        except KeyboardInterrupt:
-            interrupted = True
-            control.request_cancel()
+        grace_deadline: float | None = None
+        while True:
             try:
-                pool.drain()
+                if pool.drain(timeout=0.05):
+                    break
             except KeyboardInterrupt:
-                pass
+                interrupted = True
+                control.request_cancel()
+                # Interrupting again while waiting forces an immediate close.
+                if grace_deadline is not None:
+                    execution.cancel()
+                    pool.abort()
+                    pool.drain(timeout=stop_join)
+                    break
+            if not (interrupted or control.cancelled):
+                grace_deadline = None
+                continue
+            if grace_deadline is None:
+                grace_deadline = time.monotonic() + stop_join
+            elif time.monotonic() >= grace_deadline:
+                # Workers failed to unblock through cooperative checkpoints:
+                # tear the connection down so stuck sends/waits wake up.
+                execution.cancel()
+                pool.abort()
+                pool.drain(timeout=stop_join)
+                break
         control.stop_monitor()
         if dashboard is not None:
             dashboard.stop()
-        pool.stop_workers()
+        cancelled_now = interrupted or control.cancelled
+        joined = pool.stop_workers(timeout=stop_join if cancelled_now else None)
+        if not joined:
+            pool.abort()
+            execution.cancel()
+            pool.stop_workers(timeout=stop_join)
         outcomes = pool.results()
         cancelled_run = interrupted or control.cancelled
         for outcome in outcomes:
