@@ -36,6 +36,7 @@ from qfs.exclude import ExcludeRules
 from qfs.fs import validate_root
 from qfs.hashing import hash_root
 from qfs.i18n import tr
+from qfs.terminal import sanitize_terminal_text
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
 from qfs.net.client import (
     RemoteSession,
@@ -96,7 +97,11 @@ def _emit_remote_warnings(console: Console, header: dict[str, object]) -> None:
     if isinstance(warnings, list):
         for warning in warnings[:20]:
             console.message(
-                tr("  警告：{message}").format(message=warning)
+                tr("  警告：{message}").format(
+                    message=sanitize_terminal_text(
+                        str(warning), max_chars=1024
+                    )
+                )
             )
     (total,) = (header.get("warning_total", 0),)
     if isinstance(total, int) and total > 20:
@@ -247,7 +252,9 @@ def _client_plan(
                 if conflict.dst_kind is EntryKind.SPECIAL:
                     validation_error = tr(
                         "冲突障碍是特殊项，不能自动移除：{path}"
-                    ).format(path=conflict.rel_path)
+                    ).format(
+                        path=sanitize_terminal_text(conflict.rel_path)
+                    )
                     break
             if validation_error is None:
                 obstacles = list(plan.conflicts)
@@ -299,7 +306,7 @@ def _quarantine_message(summary: dict[str, Any]) -> str | None:
     qid = summary.get("quarantine_id")
     if isinstance(qid, str) and qid:
         return tr("远端隔离区保留在目标根的 .qfs/quarantine/{id}").format(
-            id=qid
+            id=sanitize_terminal_text(qid, max_chars=128)
         )
     return None
 
@@ -312,18 +319,21 @@ def _failure_texts(summary: dict[str, Any]) -> list[str]:
     for item in failures:
         code = item.get("code") if isinstance(item, dict) else str(item)
         detail = item.get("detail") if isinstance(item, dict) else ""
-        if code == "delete_note":
+        code_text = sanitize_terminal_text(str(code), max_chars=128)
+        if code_text == "delete_note":
             continue
-        if code == "delete_failed":
+        if code_text == "delete_failed":
             texts.append(
-                tr("删除失败：{detail}").format(detail=detail)
+                tr("删除失败：{detail}").format(
+                    detail=sanitize_terminal_text(str(detail), max_chars=512)
+                )
             )
-        elif code == "table_update_failed":
+        elif code_text == "table_update_failed":
             texts.append(tr("远端更新目标哈希表失败。"))
-        elif code == "quarantine_purge_failed":
+        elif code_text == "quarantine_purge_failed":
             texts.append(tr("清理远端隔离区失败。"))
         else:
-            texts.append(tr("远端错误：{code}").format(code=code))
+            texts.append(tr("远端错误：{code}").format(code=code_text))
     return texts
 
 
@@ -335,7 +345,7 @@ def _note_texts(summary: dict[str, Any]) -> list[str]:
     for note in notes:
         detail = note.get("detail") if isinstance(note, dict) else note
         if isinstance(detail, str) and detail:
-            texts.append(detail)
+            texts.append(sanitize_terminal_text(detail, max_chars=1024))
     return texts
 
 
@@ -501,7 +511,13 @@ def prepare_remote_sync(
                 )
             )
             for warning in src_build.warnings[:20]:
-                emit(tr("  警告：{message}").format(message=warning))
+                emit(
+                    tr("  警告：{message}").format(
+                        message=sanitize_terminal_text(
+                            warning, max_chars=1024
+                        )
+                    )
+                )
             if len(src_build.warnings) > 20:
                 emit(
                     tr("  警告：另有 {count} 条特殊项跳过记录").format(

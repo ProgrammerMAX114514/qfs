@@ -35,6 +35,7 @@ from qfs.net.permissions import parse_root_mode
 from qfs.net.server import AgentServer
 from qfs.net.uri import format_endpoint, parse_host_port, parse_remote_endpoint
 from qfs.output import Console
+from qfs.terminal import sanitize_terminal_text
 
 
 def _read_tty_key(timeout: float = 0.2) -> str | None:
@@ -107,7 +108,9 @@ def _run_agent_foreground(args: argparse.Namespace, console: Console) -> int:
     for root in config.roots:
         console.message(
             tr("允许根 {alias}（{mode}）：{path}").format(
-                alias=root.alias, mode=root.mode.value, path=root.path
+                alias=sanitize_terminal_text(root.alias),
+                mode=root.mode.value,
+                path=sanitize_terminal_text(str(root.path)),
             )
         )
     if not console.is_in_tty():
@@ -135,7 +138,8 @@ def _print_roots(console: Console, config) -> None:
     console.message(tr("允许的根目录："))
     for root in config.roots:
         console.message(
-            f"  {root.alias}  [{root.mode.value}]  {root.path}"
+            f"  {sanitize_terminal_text(root.alias)}  "
+            f"[{root.mode.value}]  {sanitize_terminal_text(str(root.path))}"
         )
 
 
@@ -172,7 +176,9 @@ def run_agent_command(args: argparse.Namespace, console: Console) -> int:
             )
             console.message(
                 tr("已添加根目录：{alias}（{mode}）→ {path}").format(
-                    alias=args.alias, mode=args.mode, path=args.path
+                    alias=sanitize_terminal_text(args.alias),
+                    mode=args.mode,
+                    path=sanitize_terminal_text(args.path),
                 )
             )
             return 0
@@ -185,14 +191,17 @@ def run_agent_command(args: argparse.Namespace, console: Console) -> int:
             )
             console.message(
                 tr("已更新根权限：{alias} → {mode}").format(
-                    alias=args.alias, mode=args.mode
+                    alias=sanitize_terminal_text(args.alias),
+                    mode=args.mode,
                 )
             )
             return 0
         if sub == "remove":
             store.remove_root(args.alias)
             console.message(
-                tr("已移除根目录：{alias}").format(alias=args.alias)
+                tr("已移除根目录：{alias}").format(
+                    alias=sanitize_terminal_text(args.alias)
+                )
             )
             return 0
     if command == "peer":
@@ -205,14 +214,15 @@ def run_agent_command(args: argparse.Namespace, console: Console) -> int:
                 return 0
             for item in items:
                 console.message(
-                    f"{item.device_id}  {item.paired_at}"
+                    f"{sanitize_terminal_text(item.device_id)}  "
+                    f"{sanitize_terminal_text(item.paired_at)}"
                 )
             return 0
         if sub == "revoke":
             removed = clients.revoke(args.selector)
             console.message(
                 tr("已撤销客户端信任：{device}").format(
-                    device=removed.device_id[:16]
+                    device=sanitize_terminal_text(removed.device_id[:16])
                 )
             )
             return 0
@@ -232,7 +242,9 @@ def run_pair_command(args: argparse.Namespace, console: Console) -> int:
     peer = pair_with_agent(host, port, code, name=args.name)
     console.message(
         tr("已配对设备：{name}（{id}）@{address}").format(
-            name=peer.name, id=peer.id, address=peer.endpoint_label
+            name=sanitize_terminal_text(peer.name),
+            id=sanitize_terminal_text(peer.id),
+            address=sanitize_terminal_text(peer.endpoint_label),
         )
     )
     return 0
@@ -248,14 +260,17 @@ def run_peer_command(args: argparse.Namespace, console: Console) -> int:
             return 0
         for peer in peers:
             console.message(
-                f"{peer.name}  {peer.id}  {peer.endpoint_label}"
+                f"{sanitize_terminal_text(peer.name)}  "
+                f"{sanitize_terminal_text(peer.id)}  "
+                f"{sanitize_terminal_text(peer.endpoint_label)}"
             )
         return 0
     if command == "remove":
         removed = store.remove(args.selector)
         console.message(
             tr("已移除设备：{name}（{id}）").format(
-                name=removed.name, id=removed.id[:16]
+                name=sanitize_terminal_text(removed.name),
+                id=sanitize_terminal_text(removed.id[:16]),
             )
         )
         return 0

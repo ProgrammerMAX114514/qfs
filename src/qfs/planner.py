@@ -21,6 +21,7 @@ import json
 
 from qfs.errors import PlanError
 from qfs.i18n import tr
+from qfs.terminal import sanitize_terminal_text
 from qfs.models import (
     Conflict,
     Entry,
@@ -60,13 +61,17 @@ def _index_for_target(
                         "源端多个路径在目标端路径规则下映射到同一位置："
                         "{first} 与 {second}"
                     ).format(
-                        first=existing.rel_path, second=entry.rel_path
+                        first=sanitize_terminal_text(existing.rel_path),
+                        second=sanitize_terminal_text(entry.rel_path),
                     )
                 )
             raise PlanError(
                 tr(
                     "目标端哈希表在目标路径规则下存在重复路径：{first} 与 {second}"
-                ).format(first=existing.rel_path, second=entry.rel_path)
+                ).format(
+                    first=sanitize_terminal_text(existing.rel_path),
+                    second=sanitize_terminal_text(entry.rel_path),
+                )
             )
         indexed[key] = entry
     return indexed
@@ -241,7 +246,7 @@ def plan_fingerprint(plan: SyncPlan, obstacles: list[Conflict]) -> str:
 
 def format_conflict(conflict: Conflict) -> str:
     return tr("{path}（src={src}，dst={dst}）").format(
-        path=conflict.rel_path,
+        path=sanitize_terminal_text(conflict.rel_path),
         src=conflict.src_kind.value,
         dst=conflict.dst_kind.value,
     )
