@@ -19,7 +19,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-from qfs.errors import PlanError
+from qfs.errors import PlanError, RootError
+from qfs.fs import validate_rel_path
 from qfs.i18n import tr
 from qfs.terminal import sanitize_terminal_text
 from qfs.models import (
@@ -52,6 +53,10 @@ def _index_for_target(
 ) -> dict[str, Entry]:
     indexed: dict[str, Entry] = {}
     for entry in entries.values():
+        try:
+            validate_rel_path(entry.rel_path, profile)
+        except RootError as exc:
+            raise PlanError(str(exc)) from exc
         key = profile.key(entry.rel_path)
         existing = indexed.get(key)
         if existing is not None and existing.rel_path != entry.rel_path:

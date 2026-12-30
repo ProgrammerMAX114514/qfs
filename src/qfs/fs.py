@@ -29,7 +29,11 @@ from qfs.errors import LockError, RootError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.models import Entry, EntryKind
-from qfs.pathprofiles import PathProfile, compute_path_key
+from qfs.pathprofiles import (
+    PathProfile,
+    compute_path_key,
+    path_rule_violation,
+)
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
@@ -52,22 +56,22 @@ def make_path_key(rel_path: str, profile: PathProfile | None = None) -> str:
     return compute_path_key(rel_path, profile)
 
 
-def validate_rel_path(rel_path: str) -> None:
-    """Reject absolute, traversal, or otherwise unsafe relative paths."""
-    if not isinstance(rel_path, str) or not rel_path:
+def validate_rel_path(
+    rel_path: str, profile: PathProfile | None = None
+) -> None:
+    """Reject paths that violate the shared and profile-specific rules."""
+    reason = path_rule_violation(rel_path, profile)
+    if reason is None:
+        return
+    if reason == "empty":
         raise RootError(tr("无效的相对路径：路径为空。"))
-    if "\x00" in rel_path or rel_path.startswith("/") or rel_path.endswith("/"):
-        raise RootError(tr("无效的相对路径：{path}").format(path=repr(rel_path)))
-    for part in rel_path.split("/"):
-        if part in ("", ".", ".."):
-            raise RootError(tr("无效的相对路径：{path}").format(path=repr(rel_path)))
-        if os.name == "nt":
-            if "\\" in part or ":" in part:
-                raise RootError(
-                    tr("Windows 不支持的相对路径：{path}").format(
-                        path=repr(rel_path)
-                    )
-                )
+    if reason in ("windows_chars", "windows_trailing", "windows_reserved"):
+        raise RootError(
+            tr("Windows 不支持的相对路径：{path}").format(
+                path=repr(rel_path)
+            )
+        )
+    raise RootError(tr("无效的相对路径：{path}").format(path=repr(rel_path)))
 
 
 def fs_join(root: Path, rel_path: str) -> Path:
@@ -362,6 +366,11 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                         else child.name
                     )
                     if rules.is_reserved_root(rel):
+                        continue
+                    try:
+                        validate_rel_path(rel)
+                    except RootError as exc:
+                        result.errors.append(str(exc))
                         continue
                     try:
                         st = child.stat(follow_symlinks=False)

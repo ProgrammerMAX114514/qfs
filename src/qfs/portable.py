@@ -28,7 +28,12 @@ from qfs.errors import PortableError, RootError
 from qfs.fs import validate_rel_path
 from qfs.i18n import tr
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
-from qfs.pathprofiles import PathProfile, default_profile, resolve_profile
+from qfs.pathprofiles import (
+    MAX_REL_PATH_BYTES,
+    PathProfile,
+    default_profile,
+    resolve_profile,
+)
 
 _FORMAT_VERSION = 1
 _MAGIC = b"QFSNAP01"
@@ -37,7 +42,7 @@ _FLAG_COMPRESSED = 0x01
 
 DEFAULT_MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 1_000_000
-DEFAULT_MAX_PATH_BYTES = 32_768
+DEFAULT_MAX_PATH_BYTES = MAX_REL_PATH_BYTES
 
 _KIND_TO_BYTE = {EntryKind.FILE: 0, EntryKind.DIR: 1, EntryKind.SPECIAL: 2}
 _BYTE_TO_KIND = {value: key for key, value in _KIND_TO_BYTE.items()}
@@ -96,17 +101,21 @@ def _pack_optional_digest(value: bytes | None) -> bytes:
     return b"\x01" + value
 
 
-def _validate_portable_entry(entry: PortableEntry) -> None:
-    try:
-        validate_rel_path(entry.rel_path)
-    except RootError as exc:
-        raise PortableError(str(exc)) from exc
-    if entry.rel_path == ".qfs" or entry.rel_path.startswith(".qfs/"):
+def _validate_portable_entry(
+    entry: PortableEntry, profile: PathProfile | None = None
+) -> None:
+    if isinstance(entry.rel_path, str) and any(
+        part.lower() == ".qfs" for part in entry.rel_path.split("/")
+    ):
         raise PortableError(
             tr("可移植快照不得包含保留路径：{path}").format(
                 path=entry.rel_path
             )
         )
+    try:
+        validate_rel_path(entry.rel_path, profile)
+    except RootError as exc:
+        raise PortableError(str(exc)) from exc
     if entry.kind is EntryKind.FILE:
         if (
             entry.size is None
@@ -147,12 +156,11 @@ def _encode_body(
     if created_ns < 0:
         raise PortableError(tr("可移植快照创建时间无效。"))
     try:
-        rpack = resolve_profile(profile)
+        resolved_profile = resolve_profile(profile)
     except ValueError as exc:
         raise PortableError(
             tr("不支持的路径规则：{profile}").format(profile=profile)
         ) from exc
-    _ = rpack
     parts = [
         struct.pack(">BB", _FORMAT_VERSION, 0 if role is Role.SRC else 1),
         _pack_str(profile),
@@ -163,7 +171,7 @@ def _encode_body(
     ]
     previous_path: str | None = None
     for entry in entries:
-        _validate_portable_entry(entry)
+        _validate_portable_entry(entry, resolved_profile)
         if previous_path is not None and entry.rel_path <= previous_path:
             raise PortableError(tr("可移植快照条目未按规定顺序排列。"))
         previous_path = entry.rel_path
@@ -390,7 +398,7 @@ def decode_snapshot(
         raise PortableError(tr("可移植快照角色无效：{role}").format(role=role_byte))
     profile = reader.string()
     try:
-        resolve_profile(profile)
+        declared_profile = resolve_profile(profile)
     except ValueError as exc:
         raise PortableError(
             tr("不支持的路径规则：{profile}").format(profile=profile)
@@ -422,7 +430,7 @@ def decode_snapshot(
             mtime_ns=mtime_ns,
             digest=entry_digest,
         )
-        _validate_portable_entry(entry)
+        _validate_portable_entry(entry, declared_profile)
         if previous_path is not None and rel_path <= previous_path:
             raise PortableError(tr("可移植快照条目未按规定顺序排列。"))
         previous_path = rel_path
@@ -452,6 +460,7 @@ def to_hash_snapshot(
         profile = resolve_profile(snapshot.profile)
     entries: dict[str, Entry] = {}
     for item in snapshot.entries:
+        _validate_portable_entry(item, profile)
         key = profile.key(item.rel_path)
         existing = entries.get(key)
         if existing is not None and existing.rel_path != item.rel_path:

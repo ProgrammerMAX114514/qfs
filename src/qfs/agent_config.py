@@ -26,6 +26,7 @@ from qfs.fs import (
     _stat_is_reparse,
     api_path,
     paths_overlap,
+    validate_rel_path,
     validate_root,
 )
 from qfs.i18n import tr
@@ -40,7 +41,6 @@ from qfs.net.uri import (
     format_endpoint,
     parse_host_port,
     validate_alias,
-    validate_subpath,
 )
 
 DEFAULT_LISTEN_HOST = "127.0.0.1"
@@ -291,7 +291,19 @@ def resolve_target(config: AgentConfig, alias: str, subpath: str) -> ResolvedTar
             code="root_not_found",
             args={"alias": alias},
         )
-    validated_subpath = validate_subpath(subpath or "")
+    if subpath is None:
+        validated_subpath = ""
+    elif not isinstance(subpath, str):
+        raise RemoteError(tr("远端路径无效。"), code="invalid_path")
+    else:
+        validated_subpath = subpath
+    if validated_subpath:
+        try:
+            validate_rel_path(validated_subpath)
+        except RootError as exc:
+            raise RemoteError(
+                tr("远端路径无效。"), code="invalid_path"
+            ) from exc
     try:
         root_path = validate_root(root.path)
     except RootError as exc:

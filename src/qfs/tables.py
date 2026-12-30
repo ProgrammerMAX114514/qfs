@@ -74,12 +74,18 @@ def temp_table_path(root: Path) -> Path:
 def _validate_entry_for_write(
     entry: Entry, profile: PathProfile | None = None
 ) -> None:
-    validate_rel_path(entry.rel_path)
-    if entry.rel_path == ".qfs" or entry.rel_path.startswith(".qfs/"):
+    active_profile = profile or default_profile()
+    if isinstance(entry.rel_path, str) and any(
+        part.lower() == ".qfs" for part in entry.rel_path.split("/")
+    ):
         raise TableError(
             tr("保留路径不得写入哈希表：{path}").format(path=entry.rel_path)
         )
-    if entry.path_key != make_path_key(entry.rel_path, profile):
+    try:
+        validate_rel_path(entry.rel_path, active_profile)
+    except RootError as exc:
+        raise TableError(str(exc)) from exc
+    if entry.path_key != make_path_key(entry.rel_path, active_profile):
         raise TableError(
             tr("路径键与相对路径不一致：{path}").format(path=entry.rel_path)
         )
@@ -134,9 +140,11 @@ def write_snapshot(
     role: Role,
     rules: ExcludeRules,
     entries: dict[str, Entry],
+    *,
+    profile: PathProfile | None = None,
 ) -> int:
     """Atomically replace one role's hash table with a complete snapshot."""
-    profile = default_profile()
+    active_profile = profile or default_profile()
     created_ns = time.time_ns()
     final = table_path(root, role) if _table_file_exists(root, role) else None
     if final is None:
@@ -155,10 +163,10 @@ def write_snapshot(
             ("created_ns", str(created_ns)),
             ("rules_json", rules.canonical_json),
             ("rules_sha256", rules.digest),
-            ("path_profile", profile.name),
+            ("path_profile", active_profile.name),
         ]
         conn.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", meta_rows)
-        _insert_rows(conn, entries.values(), profile)
+        _insert_rows(conn, entries.values(), active_profile)
         conn.commit()
         conn.close()
         conn = None
@@ -239,7 +247,7 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
             "SELECT path_key, rel_path, kind, size, mtime_ns, digest FROM entries"
         )
         for path_key, rel_path, kind_text, size, mtime_ns, digest_blob in cursor:
-            _validate_rel_path_as_table(rel_path)
+            _validate_rel_path_as_table(rel_path, profile)
             if path_key != make_path_key(rel_path, profile):
                 raise TableError(
                     tr("路径键不匹配：{path}").format(path=rel_path)
@@ -302,17 +310,19 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
             conn.close()
 
 
-def _validate_rel_path_as_table(rel_path: object) -> None:
+def _validate_rel_path_as_table(
+    rel_path: object, profile: PathProfile | None = None
+) -> None:
     if not isinstance(rel_path, str):
         raise TableError(tr("条目相对路径不是字符串。"))
-    try:
-        validate_rel_path(rel_path)
-    except RootError as exc:
-        raise TableError(str(exc)) from exc
-    if rel_path == ".qfs" or rel_path.startswith(".qfs/"):
+    if any(part.lower() == ".qfs" for part in rel_path.split("/")):
         raise TableError(
             tr("哈希表包含保留路径：{path}").format(path=rel_path)
         )
+    try:
+        validate_rel_path(rel_path, profile or default_profile())
+    except RootError as exc:
+        raise TableError(str(exc)) from exc
 
 
 def _check_meta(meta: dict[str, str], role: Role) -> None:
