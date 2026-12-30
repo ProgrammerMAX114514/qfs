@@ -76,6 +76,7 @@ from qfs.i18n import (
     tr,
 )
 from qfs.output import ColorMode, Console, colorize_message
+from qfs.terminal import sanitize_terminal_text
 from qfs.sync import (
     PreparedSync,
     SyncResult,
@@ -168,11 +169,23 @@ def _mode_label(mode: str) -> str:
     return tr("高级模式") if mode == MODE_ADVANCED else tr("简易模式")
 
 
+def _safe(text: str) -> str:
+    """Sanitize one dynamic field (no line breaks) for TUI display."""
+    return sanitize_terminal_text(text)
+
+
+def _safe_message(text: str) -> str:
+    """Sanitize a multi-line message while keeping its own line layout."""
+    return sanitize_terminal_text(text, keep_newlines=True)
+
+
 def _colorize_lines(lines: list[str]) -> list[Text]:
     console = Console(color_mode=ColorMode.AUTO)
     palette = console.palette
     return [
-        Text.from_ansi(colorize_message(palette, line))
+        Text.from_ansi(
+            colorize_message(palette, sanitize_terminal_text(line))
+        )
         for line in lines
     ]
 
@@ -275,8 +288,12 @@ class ConfirmModal(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-box"):
-            yield Static(self._title, classes="wizard-title")
-            yield Static(self._message, classes="modal-message", markup=False)
+            yield Static(_safe(self._title), classes="wizard-title")
+            yield Static(
+                _safe_message(self._message),
+                classes="modal-message",
+                markup=False,
+            )
             with Horizontal(classes="modal-actions"):
                 yield Button(
                     self._cancel_label, id="modal-no", classes="modal-button"
@@ -445,13 +462,13 @@ class ResumePromptScreen(WizardScreen):
                 tr("是否恢复上次会话？"), classes="wizard-subtitle"
             )
             detail = (
-                f"{tr('会话名称：')}{session.name}\n"
+                f"{tr('会话名称：')}{_safe(session.name)}\n"
                 f"{tr('状态：')}{_status_label(session.status)}  "
                 f"{tr('阶段：')}{_phase_label(session.phase)}  "
                 f"{tr('模式：')}{_mode_label(session.mode)}\n"
                 f"{tr('最后修改：')}{format_timestamp(session.updated_at)}\n"
-                f"{tr('源目录：')}{session.options.src or tr('（未设置）')}\n"
-                f"{tr('目标目录：')}{session.options.dst or tr('（未设置）')}"
+                f"{tr('源目录：')}{_safe(session.options.src) or tr('（未设置）')}\n"
+                f"{tr('目标目录：')}{_safe(session.options.dst) or tr('（未设置）')}"
             )
             yield Static(detail, classes="session-detail", markup=False)
             with Horizontal(classes="actions"):
@@ -497,7 +514,11 @@ class HomeScreen(WizardScreen):
                 classes="wizard-subtitle",
             )
             if self._notice:
-                yield Static(self._notice, classes="warning", markup=False)
+                yield Static(
+                    _safe_message(self._notice),
+                    classes="warning",
+                    markup=False,
+                )
             with Horizontal(classes="actions"):
                 yield Button(tr("新建会话"), id="home-new", variant="primary")
                 yield Button(tr("管理会话"), id="home-manage")
@@ -580,7 +601,7 @@ class NewSessionScreen(WizardScreen):
             name, existing=self.app.store.list_sessions()
         )
         if error:
-            error_label.update(error)
+            error_label.update(_safe(error))
             return
         mode = mode_select.value
         if mode not in (MODE_SIMPLE, MODE_ADVANCED):
@@ -627,7 +648,8 @@ class ConfigScreen(WizardScreen):
     def _peer_options(self) -> list[tuple[str, str]]:
         return [
             (
-                f"{peer.name} — {peer.endpoint_label} ({peer.id[:12]})",
+                f"{_safe(peer.name)} — {_safe(peer.endpoint_label)} "
+                f"({_safe(peer.id[:12])})",
                 peer.id,
             )
             for peer in self._peers
@@ -635,7 +657,7 @@ class ConfigScreen(WizardScreen):
 
     def _root_options(self) -> list[tuple[str, str]]:
         return [
-            (f"{root['alias']}  [{root['mode']}]", root["alias"])
+            (f"{_safe(root['alias'])}  [{root['mode']}]", root["alias"])
             for root in self._roots
             if isinstance(root.get("alias"), str)
             and isinstance(root.get("mode"), str)
@@ -654,7 +676,7 @@ class ConfigScreen(WizardScreen):
         )
         with Vertical(classes="page"):
             yield Static(
-                tr("向导配置 — {name}").format(name=session.name),
+                tr("向导配置 — {name}").format(name=_safe(session.name)),
                 classes="wizard-title",
             )
             with Horizontal(classes="field-row"):
@@ -863,11 +885,13 @@ class ConfigScreen(WizardScreen):
         self.app.save_session(self._session)
 
     def _set_error(self, message: str) -> None:
-        self.query_one("#cfg-error", Label).update(message)
+        self.query_one("#cfg-error", Label).update(_safe(message))
 
     def _set_remote_status(self, message: str) -> None:
         try:
-            self.query_one("#remote-status", Static).update(message)
+            self.query_one("#remote-status", Static).update(
+                _safe(message)
+            )
         except Exception:
             pass
 
@@ -897,17 +921,23 @@ class ConfigScreen(WizardScreen):
                 endpoint_text = f"[{opts.remote_host}]:{opts.remote_port}"
             if name:
                 endpoint.update(
-                    tr("远端：{name}（{endpoint}）\n设备指纹：{peer_id}").format(
-                        name=name,
-                        endpoint=endpoint_text,
-                        peer_id=opts.remote_peer_id,
+                    _safe_message(
+                        tr(
+                            "远端：{name}（{endpoint}）\n设备指纹：{peer_id}"
+                        ).format(
+                            name=_safe(name),
+                            endpoint=_safe(endpoint_text),
+                            peer_id=_safe(opts.remote_peer_id),
+                        )
                     )
                 )
             else:
                 endpoint.update(
-                    tr("远端：{endpoint}\n设备指纹：{peer_id}").format(
-                        endpoint=endpoint_text,
-                        peer_id=opts.remote_peer_id,
+                    _safe_message(
+                        tr("远端：{endpoint}\n设备指纹：{peer_id}").format(
+                            endpoint=_safe(endpoint_text),
+                            peer_id=_safe(opts.remote_peer_id),
+                        )
                     )
                 )
         else:
@@ -1601,10 +1631,10 @@ class PairingScreen(ModalScreen[Peer | None]):
         self.query_one("#pair-host", Input).focus()
 
     def _set_error(self, message: str) -> None:
-        self.query_one("#pair-error", Label).update(message)
+        self.query_one("#pair-error", Label).update(_safe(message))
 
     def _set_status(self, message: str) -> None:
-        self.query_one("#pair-status", Static).update(message)
+        self.query_one("#pair-status", Static).update(_safe(message))
 
     def _set_busy(self, busy: bool) -> None:
         self._working = busy
@@ -1716,13 +1746,13 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
         with Vertical(classes="modal-box wide-modal"):
             yield Static(
                 tr("选择远端目录 — {alias}（仅限允许根内）").format(
-                    alias=self._alias
+                    alias=_safe(self._alias)
                 ),
                 classes="wizard-title",
             )
             yield Static(
                 tr("当前子路径：{path}").format(
-                    path=self._current or tr("（根目录）")
+                    path=_safe(self._current) or tr("（根目录）")
                 ),
                 id="rbrowse-current",
                 classes="session-detail",
@@ -1767,7 +1797,7 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
             return remote_list_dir(session, self._target(subpath))
 
     def _set_error(self, message: str) -> None:
-        self.query_one("#rbrowse-error", Label).update(message)
+        self.query_one("#rbrowse-error", Label).update(_safe(message))
 
     async def _load(self, subpath: str) -> None:
         if self._busy:
@@ -1789,7 +1819,11 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
             await box.remove_children()
             await box.mount(
                 Static(
-                    tr("读取远端目录失败：{error}").format(error=message),
+                    _safe_message(
+                        tr("读取远端目录失败：{error}").format(
+                            error=_safe(message)
+                        )
+                    ),
                     classes="warning",
                 )
             )
@@ -1807,7 +1841,7 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
         ]
         self.query_one("#rbrowse-current", Static).update(
             tr("当前子路径：{path}").format(
-                path=self._current or tr("（根目录）")
+                path=_safe(self._current) or tr("（根目录）")
             )
         )
         field = self.query_one("#rbrowse-path", Input)
@@ -1823,7 +1857,9 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
         }
         for index, entry in enumerate(self._entries):
             kind = entry["kind"]
-            label = f"[{kind_labels.get(kind, kind)}] {entry['name']}"
+            label = (
+                f"[{kind_labels.get(kind, kind)}] {_safe(entry['name'])}"
+            )
             await box.mount(
                 Button(label, id=f"rb-entry-{index}", classes="rbrowse-entry")
             )
@@ -1969,7 +2005,7 @@ class DirectoryBrowserScreen(ModalScreen[Path | None]):
         self.query_one("#browse-error", Label).update("")
 
     def _set_error(self, message: str) -> None:
-        self.query_one("#browse-error", Label).update(message)
+        self.query_one("#browse-error", Label).update(_safe(message))
 
     def _resolve_input_path(self) -> Path | None:
         raw = self.query_one("#browse-path", Input).value.strip()
@@ -2060,7 +2096,7 @@ class PrepareScreen(WizardScreen):
         with Vertical(classes="page progress-page"):
             yield Static(
                 tr("正在计算哈希与计划 — {name}").format(
-                    name=self._session.name
+                    name=_safe(self._session.name)
                 ),
                 classes="wizard-title",
             )
@@ -2282,22 +2318,28 @@ class PreviewScreen(WizardScreen):
     def compose(self) -> ComposeResult:
         with Vertical(classes="page"):
             yield Static(
-                tr("同步计划预览 — {name}").format(name=self._session.name),
+                tr("同步计划预览 — {name}").format(
+                    name=_safe(self._session.name)
+                ),
                 classes="wizard-title",
             )
             mode_text = _mode_label(self._session.mode)
             summary = (
                 f"{tr('模式：')}{mode_text}  "
-                f"{tr('源目录：')}{self._prepared.src}  "
-                f"{tr('目标目录：')}{self._prepared.dst}"
+                f"{tr('源目录：')}{_safe(str(self._prepared.src))}  "
+                f"{tr('目标目录：')}{_safe(str(self._prepared.dst))}"
             )
             yield Static(summary, classes="session-detail", markup=False)
             if self._notice:
-                yield Static(self._notice, classes="warning", markup=False)
+                yield Static(
+                    _safe_message(self._notice),
+                    classes="warning",
+                    markup=False,
+                )
             with VerticalScroll(id="preview-scroll"):
                 if self._validation_error:
                     yield Static(
-                        self._validation_error,
+                        _safe_message(self._validation_error),
                         id="preview-alert",
                         classes="error",
                         markup=False,
@@ -2867,7 +2909,7 @@ class ResultScreen(WizardScreen):
         with Vertical(classes="page"):
             yield Static(title, classes="wizard-title")
             summary = (
-                f"{tr('会话：')}{self._session.name}  "
+                f"{tr('会话：')}{_safe(self._session.name)}  "
                 f"{tr('传输：')}{result.transferred}  "
                 f"{tr('删除：')}{result.deleted}  "
                 f"{tr('失败：')}{len(result.failed)}"
@@ -2930,9 +2972,9 @@ class ErrorScreen(WizardScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="page"):
-            yield Static(self._title, classes="wizard-title")
+            yield Static(_safe(self._title), classes="wizard-title")
             yield Static(
-                tr("会话：{name}").format(name=self._session.name),
+                tr("会话：{name}").format(name=_safe(self._session.name)),
                 classes="session-detail",
                 markup=False,
             )
@@ -2959,7 +3001,8 @@ class ErrorScreen(WizardScreen):
         message = self._message
         if self._session.last_error and self._session.last_error not in message:
             message = f"{message}\n{self._session.last_error}"
-        for text in _colorize_lines(message.splitlines() or [message]):
+        clean = _safe_message(message)
+        for text in _colorize_lines(clean.splitlines() or [clean]):
             log.write(text)
         self.query_one("#error-edit", Button).focus()
 
@@ -3110,11 +3153,11 @@ class SessionListScreen(WizardScreen):
             dest = session.options.destination_text() or "—"
             mode = _mode_label(session.mode)
             table.add_row(
-                session.name,
+                _safe(session.name),
                 _status_label(session.status),
                 _phase_label(session.phase),
                 mode,
-                f"{source} → {dest}",
+                f"{_safe(source)} → {_safe(dest)}",
                 format_timestamp(session.updated_at),
                 key=session.id,
             )

@@ -405,6 +405,12 @@ def _load_catalog() -> None:
         hk="略過符號連結/目錄聯結/特殊項目（不跟隨）：{path}",
     )
     _register(
+        "跳过保留名称路径（不进入/不复制）：{path}",
+        en="Skipping reserved-name path (not entering or copying): {path}",
+        tw="略過保留名稱路徑（不進入/不複製）：{path}",
+        hk="略過保留名稱路徑（不進入/不複製）：{path}",
+    )
+    _register(
         "{label}: 无法枚举目录：{exc}",
         en="{label}: cannot enumerate directory: {exc}",
         tw="{label}: 無法列舉目錄：{exc}",

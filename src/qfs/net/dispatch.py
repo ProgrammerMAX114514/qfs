@@ -25,6 +25,7 @@ from typing import Any
 from qfs.errors import CancelledError, ProtocolError, RemoteError
 from qfs.i18n import tr
 from qfs.net.limits import NetLimits
+from qfs.terminal import sanitize_terminal_text
 from qfs.net.protocol import (
     Frame,
     FrameType,
@@ -79,14 +80,16 @@ def remote_error_from_code(
     code: str, args: dict[str, Any] | None = None
 ) -> RemoteError:
     values = args or {}
+    safe_code = sanitize_terminal_text(str(code), max_chars=128)
     template = _REMOTE_ERROR_KEYS.get(code)
     if template is None:
-        message = tr("远端错误：{code}").format(code=code)
+        message = tr("远端错误：{code}").format(code=safe_code)
     else:
         try:
             message = tr(template).format(**values)
         except (KeyError, IndexError):
-            message = tr("远端错误：{code}").format(code=code)
+            message = tr("远端错误：{code}").format(code=safe_code)
+    message = sanitize_terminal_text(message)
     return RemoteError(message, code=code, args=dict(values))
 
 

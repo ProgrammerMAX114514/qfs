@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -111,3 +113,126 @@ def test_tmp_path_is_created_under_configured_root(tmp_path, pytestconfig) -> No
     probe = tmp_path / "auto_created_probe.txt"
     probe.write_bytes(b"probe")
     assert probe.read_bytes() == b"probe"
+
+
+def test_test_root_rejects_injected_reparse_ancestor(tmp_path, monkeypatch) -> None:
+    cwd = tmp_path / "project"
+    home = tmp_path / "home"
+    cwd.mkdir()
+    home.mkdir()
+    base = tmp_path / "base"
+    base.mkdir()
+    root = base / "child"
+    root.mkdir()
+    (root / "test_old_case0").mkdir()
+
+    real_lstat = os.lstat
+    marked = os.path.normcase(os.path.abspath(str(base)))
+
+    class _ReparseStat:
+        def __init__(self, wrapped: os.stat_result) -> None:
+            self._wrapped = wrapped
+
+        @property
+        def st_file_attributes(self) -> int:
+            return getattr(self._wrapped, "st_file_attributes", 0) | 0x400
+
+        def __getattr__(self, name: str):
+            return getattr(self._wrapped, name)
+
+    def fake_lstat(value):
+        wrapped = real_lstat(value)
+        path_text = os.path.normcase(
+            os.path.abspath(os.fspath(value))
+        )
+        if path_text == marked:
+            return _ReparseStat(wrapped)
+        return wrapped
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    with pytest.raises(SessionDirError) as excinfo:
+        choose_test_root(str(root), {}, cwd=cwd, home=home)
+    assert "重解析" in str(excinfo.value)
+    error = cleanup_test_root(root)
+    assert error is not None
+    assert "重解析" in error
+    assert root.exists()
+
+
+def test_test_root_rejects_symlink_ancestor_and_cleanup_refuses(tmp_path) -> None:
+    cwd = tmp_path / "project"
+    home = tmp_path / "home"
+    cwd.mkdir()
+    home.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_bytes(b"important")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(victim, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"cannot create directory symlink: {exc}")
+    try:
+        with pytest.raises(SessionDirError):
+            choose_test_root(str(link), {}, cwd=cwd, home=home)
+        child = victim / "child"
+        child.mkdir()
+        (child / "test_old_case0").mkdir()
+        with pytest.raises(SessionDirError):
+            choose_test_root(str(link / "child"), {}, cwd=cwd, home=home)
+
+        assert cleanup_test_root(link) is not None
+        error = cleanup_test_root(link / "child")
+        assert error is not None
+        assert "重解析" in error
+        assert (victim / "keep.txt").read_bytes() == b"important"
+        assert (child / "test_old_case0").is_dir()
+    finally:
+        if os.path.lexists(link):
+            os.unlink(link)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction test")
+def test_test_root_rejects_junction_ancestor_and_cleanup_refuses(tmp_path) -> None:
+    cwd = tmp_path / "project"
+    home = tmp_path / "home"
+    cwd.mkdir()
+    home.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_bytes(b"important")
+    junction = tmp_path / "junction"
+    completed = subprocess.run(
+        [
+            os.environ.get("COMSPEC", "cmd.exe"),
+            "/d",
+            "/c",
+            "mklink",
+            "/J",
+            str(junction),
+            str(victim),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if completed.returncode != 0 or not os.path.lexists(junction):
+        pytest.skip(
+            f"cannot create junction (exit code {completed.returncode})"
+        )
+    try:
+        with pytest.raises(SessionDirError):
+            choose_test_root(str(junction), {}, cwd=cwd, home=home)
+        child = victim / "child"
+        child.mkdir()
+        with pytest.raises(SessionDirError):
+            choose_test_root(str(junction / "child"), {}, cwd=cwd, home=home)
+
+        assert cleanup_test_root(junction) is not None
+        error = cleanup_test_root(junction / "child")
+        assert error is not None
+        assert "重解析" in error
+        assert (victim / "keep.txt").read_bytes() == b"important"
+    finally:
+        if os.path.lexists(junction):
+            os.rmdir(junction)

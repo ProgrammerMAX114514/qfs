@@ -22,6 +22,7 @@ from qfs.errors import UsageError
 from qfs.i18n import tr
 from qfs.models import Role
 from qfs.output import Console
+from qfs.terminal import sanitize_terminal_text
 from qfs.snapshot_store import (
     ImportedSnapshot,
     SnapshotStore,
@@ -36,7 +37,9 @@ def _device_status(record: ImportedSnapshot) -> str:
         return tr("本机设备")
     if record.trusted:
         if record.device_name:
-            return tr("已配对设备：{name}").format(name=record.device_name)
+            return tr("已配对设备：{name}").format(
+                name=sanitize_terminal_text(record.device_name)
+            )
         return tr("已配对设备")
     return tr("未知设备（请人工核对设备指纹）")
 
@@ -50,7 +53,9 @@ def _export(args: Any, console: Console) -> int:
         valid_for_hours=args.valid_for_hours,
     )
     console.message(
-        tr("已导出签名快照：{path}").format(path=result.output)
+        tr("已导出签名快照：{path}").format(
+            path=sanitize_terminal_text(str(result.output))
+        )
     )
     console.message(
         tr("  角色：{role}，{count} 个条目").format(
@@ -84,7 +89,9 @@ def _import(args: Any, console: Console) -> int:
     store = SnapshotStore()
     record = store.import_file(args.file)
     console.message(
-        tr("已导入签名快照：{ref}").format(ref=record.ref)
+        tr("已导入签名快照：{ref}").format(
+            ref=sanitize_terminal_text(record.ref)
+        )
     )
     console.message(
         tr("  角色：{role}，{count} 个条目").format(
@@ -93,7 +100,8 @@ def _import(args: Any, console: Console) -> int:
     )
     console.message(
         tr("  签名设备：{device_id}（{status}）").format(
-            device_id=record.device_id, status=_device_status(record)
+            device_id=sanitize_terminal_text(record.device_id),
+            status=_device_status(record),
         )
     )
     if record.expired:
@@ -126,10 +134,10 @@ def _list(args: Any, console: Console) -> int:
                 "{ref}  角色 {role}  {entries} 个条目  设备 {device_id}"
                 "（{status}）  导入 {imported}  过期 {expiry}"
             ).format(
-                ref=record.ref,
+                ref=sanitize_terminal_text(record.ref),
                 role=record.role.value,
                 entries=record.entries,
-                device_id=record.device_id,
+                device_id=sanitize_terminal_text(record.device_id),
                 status=_device_status(record),
                 imported=record.imported_at,
                 expiry=expiry,
@@ -143,7 +151,9 @@ def _remove(args: Any, console: Console) -> int:
     ref = parse_snapshot_ref(value) or value
     record = SnapshotStore().remove(ref)
     console.message(
-        tr("已移除导入快照：{ref}").format(ref=record.ref)
+        tr("已移除导入快照：{ref}").format(
+            ref=sanitize_terminal_text(record.ref)
+        )
     )
     return 0
 

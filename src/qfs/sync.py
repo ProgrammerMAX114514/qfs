@@ -51,6 +51,7 @@ from qfs.fs import (
 )
 from qfs.hashing import HashBuildResult, hash_root
 from qfs.i18n import tr
+from qfs.terminal import sanitize_terminal_text
 from qfs.models import (
     Conflict,
     Entry,
@@ -205,7 +206,9 @@ def emit_plan(
             lines.extend(
                 _sample(
                     [
-                        tr("删除 {path}").format(path=e.rel_path)
+                        tr("删除 {path}").format(
+                            path=sanitize_terminal_text(e.rel_path)
+                        )
                         for e in plan.deletions
                     ]
                 )
@@ -215,7 +218,9 @@ def emit_plan(
     lines.extend(
         _sample(
             [
-                tr("传输 {path}").format(path=item.entry.rel_path)
+                tr("传输 {path}").format(
+                    path=sanitize_terminal_text(item.entry.rel_path)
+                )
                 for item in plan.transfers
             ],
             6,
@@ -828,7 +833,11 @@ def prepare_sync_locked(
         )
     )
     for warning in src_build.warnings[:20]:
-        emit(tr("  警告：{message}").format(message=warning))
+        emit(
+            tr("  警告：{message}").format(
+                message=sanitize_terminal_text(warning, max_chars=1024)
+            )
+        )
     if len(src_build.warnings) > 20:
         emit(
             tr("  警告：另有 {count} 条特殊项跳过记录").format(
@@ -864,7 +873,11 @@ def prepare_sync_locked(
         )
     )
     for warning in dst_build.warnings[:20]:
-        emit(tr("  警告：{message}").format(message=warning))
+        emit(
+            tr("  警告：{message}").format(
+                message=sanitize_terminal_text(warning, max_chars=1024)
+            )
+        )
     if len(dst_build.warnings) > 20:
         emit(
             tr("  警告：另有 {count} 条特殊项跳过记录").format(

@@ -56,7 +56,7 @@ from qfs.models import Entry, EntryKind, HashSnapshot, Role, TransferItem
 from qfs.net.permissions import RootMode, mode_allows
 from qfs.net.protocol import FrameType, pack_envelope, unpack_envelope
 from qfs.net.transport import MessageTransport
-from qfs.pathprofiles import default_profile
+from qfs.pathprofiles import MAX_REL_PATH_BYTES, default_profile
 from qfs.planner import plan_fingerprint
 from qfs.portable import decode_snapshot, from_hash_snapshot, to_hash_snapshot
 from qfs.sink import (
@@ -252,7 +252,7 @@ class AgentExecution:
     ) -> "AgentExecution":
         server.trusted.verify(client_id)
         alias = _require_str(params, "alias", max_len=128)
-        subpath = _optional_str(params, "subpath", max_len=4096)
+        subpath = _optional_str(params, "subpath", max_len=MAX_REL_PATH_BYTES)
         raw_options = params.get("options")
         if not isinstance(raw_options, dict):
             raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
@@ -319,13 +319,18 @@ class AgentExecution:
                     ),
                     code="unfinished_execution",
                 )
-            plan, obstacles, validation_error = finalize_plan(
-                resolved.target_dir,
-                rules,
-                src_snapshot,
-                dst_snapshot,
-                options,
-            )
+            try:
+                plan, obstacles, validation_error = finalize_plan(
+                    resolved.target_dir,
+                    rules,
+                    src_snapshot,
+                    dst_snapshot,
+                    options,
+                )
+            except PlanError as exc:
+                raise RemoteError(
+                    str(exc), code="invalid_path"
+                ) from exc
             if validation_error is not None:
                 raise RemoteError(
                     tr("远端拒绝执行计划：存在未解决的路径类型冲突或无法安全移除的障碍。"),

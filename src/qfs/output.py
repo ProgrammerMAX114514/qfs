@@ -24,6 +24,7 @@ from enum import StrEnum
 from typing import TextIO
 
 from qfs.i18n import tr
+from qfs.terminal import sanitize_sgr_text, sanitize_terminal_text
 
 
 class ColorMode(StrEnum):
@@ -50,6 +51,22 @@ _ROLE_STYLES: dict[str, tuple[tuple[int, int, int], bool, int, str]] = {
     "mode_medium": ((251, 191, 36), True, 214, "1;33"),
     "mode_low": ((96, 165, 250), True, 75, "1;34"),
 }
+
+def _palette_sgr_codes() -> frozenset[str]:
+    # Must stay in sync with Palette.paint(): write_raw preserves only these
+    # exact SGR parameter strings (plus the reset code "0"); any new paint()
+    # format or reset/combined sequence must be added here.
+    codes = {"0"}
+    for style in _ROLE_STYLES.values():
+        (red, green, blue), bold, code256, ansi16 = style
+        prefix = "1;" if bold else ""
+        codes.add(f"{prefix}38;2;{red};{green};{blue}")
+        codes.add(f"{prefix}38;5;{code256}")
+        codes.add(ansi16)
+    return frozenset(codes)
+
+
+_PALETTE_SGR_CODES = _palette_sgr_codes()
 
 _STAGE_RE = re.compile(r"^(\[\d+/\d+\])(.*)$")
 _LABEL_RE = re.compile(r"^(\s*(?:- )?[^：:\n]{1,40})([：:])(.*)$")
@@ -143,8 +160,11 @@ class Palette:
 
 
 def colorize_message(palette: Palette, text: str) -> str:
+    # Sanitize dynamic data before adding our own SGR sequences so any ESC,
+    # OSC/CSI, C0/C1, CR, or bidi control in paths/names is shown literally.
+    clean = sanitize_terminal_text(text, keep_newlines=True)
     lines: list[str] = []
-    for line in text.splitlines() or [""]:
+    for line in clean.splitlines() or [""]:
         lines.append(_colorize_line(palette, line))
     return "\n".join(lines)
 
@@ -223,7 +243,12 @@ class Console:
         print(colorize_message(self.palette, text), file=self.out, flush=True)
 
     def plain(self, text: str = "", *, end: str = "\n", err: bool = False) -> None:
-        print(text, file=self.err if err else self.out, end=end, flush=True)
+        print(
+            sanitize_terminal_text(text, keep_newlines=True),
+            file=self.err if err else self.out,
+            end=end,
+            flush=True,
+        )
 
     def error(self, text: str) -> None:
         print(
@@ -233,7 +258,12 @@ class Console:
         )
 
     def write_raw(self, text: str) -> None:
-        self.out.write(text)
+        # Raw writes may carry our own palette SGR sequences; only those exact
+        # codes are preserved and every other control/escape sequence is
+        # shown literally.
+        self.out.write(
+            sanitize_sgr_text(text, allowed=_PALETTE_SGR_CODES)
+        )
         self.out.flush()
 
     def is_out_tty(self) -> bool:

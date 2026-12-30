@@ -45,6 +45,7 @@ from qfs.control import (
 )
 from qfs.i18n import tr
 from qfs.output import Console
+from qfs.terminal import sanitize_terminal_text
 
 _SUFFIX_LIMIT = 12
 _BAR_TRACK = "#475569"
@@ -102,14 +103,7 @@ def format_duration(seconds: float | None) -> str:
 
 
 def _sanitize_name(name: str) -> str:
-    cleaned = []
-    for char in name:
-        code = ord(char)
-        if code < 32 or code == 127 or char == "\x1b" or 0x80 <= code < 0xA0:
-            cleaned.append("?")
-        else:
-            cleaned.append(char)
-    return "".join(cleaned) or "?"
+    return sanitize_terminal_text(name) or "?"
 
 
 def _split_suffix(name: str) -> tuple[str, str]:

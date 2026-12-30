@@ -68,6 +68,7 @@ from qfs.net.transport import (
     accept_server_tls,
     create_server_ssl_context,
 )
+from qfs.pathprofiles import MAX_REL_PATH_BYTES
 from qfs.portable import encode_snapshot, from_hash_snapshot
 from qfs.tables import load_snapshot, table_exists
 
@@ -124,7 +125,7 @@ def _optional_str(
 
 def _validate_hash_params(params: dict[str, Any]) -> dict[str, Any]:
     alias = _require_str(params, "alias", max_len=128)
-    subpath = _optional_str(params, "subpath", max_len=4096)
+    subpath = _optional_str(params, "subpath", max_len=MAX_REL_PATH_BYTES)
     role_text = _require_str(params, "role", max_len=8)
     if role_text not in ("src", "dst"):
         raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
@@ -927,7 +928,9 @@ class AgentServer:
             return {"roots": roots}, b""
         if op == "dir_list":
             alias = _require_str(params, "alias", max_len=128)
-            subpath = _optional_str(params, "subpath", max_len=4096)
+            subpath = _optional_str(
+                params, "subpath", max_len=MAX_REL_PATH_BYTES
+            )
             _require_mode(self.config, alias, RootMode.RO)
             resolved = resolve_target(self.config, alias, subpath)
             entries: list[dict[str, str]] = []
@@ -1008,7 +1011,9 @@ class AgentServer:
             )
         if op == "table_get":
             alias = _require_str(params, "alias", max_len=128)
-            subpath = _optional_str(params, "subpath", max_len=4096)
+            subpath = _optional_str(
+                params, "subpath", max_len=MAX_REL_PATH_BYTES
+            )
             role_text = _require_str(params, "role", max_len=8)
             if role_text not in ("src", "dst"):
                 raise RemoteError(

@@ -17,11 +17,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Agents cap simultaneous connections globally and per IP (plus pairing connections), enforce bounded TLS handshakes and idle watchdogs, serialize socket reads and writes for safe multiplexing, and close revoked or untrusted sessions; older clients without heartbeat negotiation keep working but are subject to idle timeouts.
 - The network protocol caps incomplete stream reassembly per stream and in total; pairing channels use tighter frame and message limits.
 - Execution cleanup and file replacement check cooperative cancellation checkpoints so aborted or disconnected runs release root locks without partial deletions.
+- Relative path validation is unified across local scans, snapshots, tables, planning, URI parsing, and agent execution: C0/C1/DEL control characters, absolute paths, empty or `.`/`..` segments, any `.qfs` segment (any case; the root `.qfs` is ignored and nested reserved segments are skipped with a warning during scans, while snapshots, tables, plans, and URIs reject them), and paths over 32,768 UTF-8 bytes are rejected on every platform, while Windows-only rules (invalid characters, trailing spaces/dots, reserved device names) apply to the Windows profile and strict URI subpaths. Remote URI subpaths remain strict on every platform, while an agent validates resolved subpaths against its local filesystem profile; POSIX names remain valid for local `posix` tables and snapshots but are rejected for Windows targets and remote URIs.
 
 ### Fixed
 
 - Release asset staging copies only the wheel and sdist from `dist/python`, so uv's generated `.gitignore` is no longer uploaded as a release asset.
 - The untrusted-client TLS rejection test now accepts a connection reset during either the first send or the receive on Windows loopback.
+- Dynamic text in console output, plans, confirmations, remote warnings/errors, snapshot and agent CLI output, and the wizard/pager is sanitized so C0/C1 controls, ESC/OSC/CSI sequences, newlines, and bidirectional overrides cannot inject terminal escapes; only qfs's own palette SGR sequences are emitted and pager/wizard data is never parsed as ANSI.
+- Test directory validation checks every existing ancestor with `lstat` before resolving and repeats the parent-chain check before cleanup, rejecting symbolic links, junctions, and other reparse points so a configured link cannot cause its target to be cleared.
 
 ## [0.1.0-beta.2] - 2026-12-26
 

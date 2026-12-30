@@ -34,13 +34,49 @@ def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & 0x400)
 
 
+def _chain_issue(path: Path) -> str | None:
+    """Return an error if path or any existing ancestor is a reparse point.
+
+    Every component is checked with lstat before resolve() can follow a
+    symbolic link, junction, or other reparse point. The first missing
+    component stops the walk because later components cannot exist either.
+    """
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    parts = absolute.parts
+    if not parts:
+        return None
+    candidates: list[Path] = []
+    current = Path(parts[0])
+    candidates.append(current)
+    for part in parts[1:]:
+        current = current / part
+        candidates.append(current)
+    for candidate in candidates:
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            return f"无法检查测试目录路径：{candidate}：{exc}"
+        if _is_reparse(st):
+            return (
+                "测试目录或其父路径是符号链接、联接或重解析点，"
+                f"拒绝使用或清理：{candidate}"
+            )
+    return None
+
+
 def _validate_test_root(
     path: Path,
     *,
     cwd: Path,
     home: Path,
 ) -> Path:
-    resolved = path.resolve(strict=False)
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    issue = _chain_issue(absolute)
+    if issue is not None:
+        raise SessionDirError(issue)
+    resolved = absolute.resolve(strict=False)
     if resolved.parent == resolved:
         raise SessionDirError(f"测试目录不能是磁盘根目录：{resolved}")
     if resolved == home or resolved in home.parents:
@@ -111,13 +147,17 @@ def cleanup_test_root(root: Path) -> str | None:
     try:
         if not root.exists() and not root.is_symlink():
             return None
-        st = os.lstat(root)
+        absolute = Path(os.path.abspath(os.fspath(root)))
+        issue = _chain_issue(absolute)
+        if issue is not None:
+            return issue
+        st = os.lstat(absolute)
         if _is_reparse(st):
             return "测试目录是符号链接、联接或重解析点，拒绝清理"
         if not stat.S_ISDIR(st.st_mode):
             return "测试目录路径不是目录，拒绝清理"
         # Temporary Git repositories create read-only object files on Windows.
-        shutil.rmtree(root, onexc=_remove_readonly)
+        shutil.rmtree(absolute, onexc=_remove_readonly)
         return None
     except (OSError, TypeError) as exc:
         return str(exc)

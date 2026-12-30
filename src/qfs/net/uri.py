@@ -22,19 +22,11 @@ from urllib.parse import urlsplit
 
 from qfs.errors import UsageError
 from qfs.i18n import tr
+from qfs.pathprofiles import has_forbidden_controls, path_rule_violation
 
 DEFAULT_PORT = 7443
 
 _ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_RESERVED_WINDOWS_NAMES = {
-    "con",
-    "prn",
-    "aux",
-    "nul",
-    *(f"com{i}" for i in range(1, 10)),
-    *(f"lpt{i}" for i in range(1, 10)),
-}
-_FORBIDDEN_SEGMENT_CHARS = set('\\:*?"<>|')
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,37 +73,20 @@ def validate_alias(alias: str) -> str:
 def validate_subpath(subpath: str) -> str:
     if not subpath:
         return ""
-    if "\x00" in subpath or "\\" in subpath or subpath.startswith("/"):
+    reason = path_rule_violation(
+        subpath,
+        strict_windows=True,
+        allow_empty=True,
+    )
+    if reason is None:
+        return subpath
+    if reason == "reserved":
         raise UsageError(
-            tr("无效的远端子路径：{path}").format(path=subpath)
+            tr("远端子路径不得包含保留名称：{path}").format(path=subpath)
         )
-    parts = subpath.split("/")
-    for part in parts:
-        if part in ("", ".", ".."):
-            raise UsageError(
-                tr("无效的远端子路径：{path}").format(path=subpath)
-            )
-        if part.lower() == ".qfs":
-            raise UsageError(
-                tr("远端子路径不得包含保留名称：{path}").format(path=subpath)
-            )
-        if any(
-            ord(char) < 0x20 or char in _FORBIDDEN_SEGMENT_CHARS
-            for char in part
-        ):
-            raise UsageError(
-                tr("无效的远端子路径：{path}").format(path=subpath)
-            )
-        if part.endswith((" ", ".")):
-            raise UsageError(
-                tr("无效的远端子路径：{path}").format(path=subpath)
-            )
-        stem = part.split(".", 1)[0].lower()
-        if stem in _RESERVED_WINDOWS_NAMES:
-            raise UsageError(
-                tr("无效的远端子路径：{path}").format(path=subpath)
-            )
-    return subpath
+    raise UsageError(
+        tr("无效的远端子路径：{path}").format(path=subpath)
+    )
 
 
 def _parse_host_port(
@@ -130,6 +105,8 @@ def _parse_host_port(
 def parse_remote_target(text: str) -> RemoteTarget:
     """Parse ``qfs://HOST[:PORT]/ALIAS[/SUBPATH]`` strictly."""
     if not isinstance(text, str) or not is_remote_uri(text):
+        raise UsageError(tr("无效的远端 URI：{uri}").format(uri=text))
+    if has_forbidden_controls(text):
         raise UsageError(tr("无效的远端 URI：{uri}").format(uri=text))
     try:
         parts = urlsplit(text)
@@ -174,6 +151,8 @@ def parse_remote_target(text: str) -> RemoteTarget:
 def parse_remote_endpoint(text: str) -> tuple[str, int]:
     """Parse ``qfs://HOST[:PORT]`` used by pairing."""
     if not isinstance(text, str) or not is_remote_uri(text):
+        raise UsageError(tr("无效的远端 URI：{uri}").format(uri=text))
+    if has_forbidden_controls(text):
         raise UsageError(tr("无效的远端 URI：{uri}").format(uri=text))
     try:
         parts = urlsplit(text)
