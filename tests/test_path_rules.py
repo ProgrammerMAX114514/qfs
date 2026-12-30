@@ -34,7 +34,7 @@ from qfs.errors import (
     UsageError,
 )
 from qfs.exclude import ExcludeRules
-from qfs.fs import validate_rel_path
+from qfs.fs import scan_tree, validate_rel_path
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
 from qfs.net.execution import AgentExecution
 from qfs.net.permissions import RootMode
@@ -508,4 +508,39 @@ def test_posix_scan_accepts_special_names(tmp_path) -> None:
     build = hashing.hash_root(root, Role.SRC, ExcludeRules(()))
     assert {item.rel_path for item in build.snapshot.entries.values()} == set(
         names
+    )
+
+
+def test_scan_skips_nested_reserved_qfs_segments(tmp_path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "keep.txt").write_bytes(b"ok")
+    nested = root / "sub" / ".qfs"
+    nested.mkdir(parents=True)
+    (nested / "payload.bin").write_bytes(b"secret")
+    nested_upper = root / "other" / ".QFS"
+    nested_upper.mkdir(parents=True)
+    (nested_upper / "payload.bin").write_bytes(b"secret")
+
+    scanned = scan_tree(root, ExcludeRules(()))
+    assert scanned.errors == []
+    assert len(scanned.warnings) == 2
+    assert all(".qfs" in warning.lower() for warning in scanned.warnings)
+    assert {entry.rel_path for entry in scanned.entries.values()} == {
+        "keep.txt",
+        "sub",
+        "other",
+    }
+
+    build = hashing.hash_root(root, Role.SRC, ExcludeRules(()))
+    assert build.snapshot.entries
+    assert {entry.rel_path for entry in build.snapshot.entries.values()} == {
+        "keep.txt",
+        "sub",
+        "other",
+    }
+    assert len(build.warnings) == 2
+    assert not any(
+        ".qfs" in entry.rel_path.lower()
+        for entry in build.snapshot.entries.values()
     )

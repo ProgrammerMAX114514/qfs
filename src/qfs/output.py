@@ -53,6 +53,9 @@ _ROLE_STYLES: dict[str, tuple[tuple[int, int, int], bool, int, str]] = {
 }
 
 def _palette_sgr_codes() -> frozenset[str]:
+    # Must stay in sync with Palette.paint(): write_raw preserves only these
+    # exact SGR parameter strings (plus the reset code "0"); any new paint()
+    # format or reset/combined sequence must be added here.
     codes = {"0"}
     for style in _ROLE_STYLES.values():
         (red, green, blue), bold, code256, ansi16 = style

@@ -30,6 +30,7 @@ from qfs.terminal import (
     sanitize_sgr_text,
     sanitize_terminal_text,
 )
+from qfs.ui import shorten_filename
 from qfs.wizard import _colorize_lines, _safe, _safe_message
 
 _OSC52 = "\x1b]52;c;ZmFrZQ==\x07"
@@ -245,3 +246,12 @@ def test_remote_warnings_errors_and_summaries_are_sanitized() -> None:
         {"notes": [{"detail": "note " + _OSC52 + "\nnext"}]}
     )
     assert notes == ["note \\x1b]52;c;ZmFrZQ==\\x07\\nnext"]
+
+
+def test_dashboard_filename_uses_shared_terminal_sanitizer() -> None:
+    name = "a\u202eb\x1b[31mc.txt"
+    cleaned = shorten_filename(name, 40)
+    assert "\u202e" not in cleaned
+    assert "\x1b" not in cleaned
+    assert "\\u202e" in cleaned
+    assert "\\x1b[31m" in cleaned

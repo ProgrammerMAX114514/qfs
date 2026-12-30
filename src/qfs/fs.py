@@ -367,10 +367,19 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                     )
                     if rules.is_reserved_root(rel):
                         continue
-                    try:
-                        validate_rel_path(rel)
-                    except RootError as exc:
-                        result.errors.append(str(exc))
+                    reason = path_rule_violation(rel)
+                    if reason is not None:
+                        if reason == "reserved":
+                            result.warnings.append(
+                                tr(
+                                    "跳过保留名称路径（不进入/不复制）：{path}"
+                                ).format(path=rel)
+                            )
+                            continue
+                        try:
+                            validate_rel_path(rel)
+                        except RootError as exc:
+                            result.errors.append(str(exc))
                         continue
                     try:
                         st = child.stat(follow_symlinks=False)

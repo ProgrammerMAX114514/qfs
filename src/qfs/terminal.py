@@ -125,8 +125,9 @@ def sanitize_sgr_text(
 
     Only ``ESC [ digits/; m`` sequences are preserved; when ``allowed`` is
     given, only the listed SGR parameter strings are kept and all other
-    sequences are escaped. Newlines are kept so multi-line pre-colored
-    strings retain their layout.
+    sequences are escaped. Matching is exact, so callers must include reset
+    or combined codes they generate. Newlines are kept so multi-line
+    pre-colored strings retain their layout.
     """
     out: list[str] = []
     position = 0
