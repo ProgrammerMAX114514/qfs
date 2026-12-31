@@ -21,8 +21,7 @@ import hashlib
 import json
 import os
 import secrets
-import subprocess
-import sys
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,6 +31,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from qfs import safeio
 from qfs.errors import RemoteError, UsageError
 from qfs.i18n import tr
 
@@ -60,40 +60,60 @@ def client_state_dir() -> Path:
 
 
 def _restrict_windows(path: Path, *, directory: bool) -> None:
-    user = os.environ.get("USERNAME") or ""
-    if not user:
-        return
-    grant = f"{user}:(OI)(CI)F" if directory else f"{user}:F"
-    try:
-        subprocess.run(
-            [
-                "icacls",
-                str(path),
-                "/inheritance:r",
-                "/grant:r",
-                grant,
-            ],
-            check=False,
-            capture_output=True,
-            timeout=15,
+    backend = safeio.get_permission_backend()
+    if not backend.volume_supports_acls(path):
+        raise RemoteError(
+            tr("卷不支持持久 ACL：{path}").format(path=path)
         )
-    except (OSError, subprocess.SubprocessError):
-        pass
+    try:
+        backend.restrict(path, directory=directory)
+    except (OSError, ValueError) as exc:
+        if directory:
+            raise RemoteError(
+                tr("无法设置状态目录私有权限：{error}").format(error=exc)
+            ) from exc
+        raise RemoteError(
+            tr("无法设置状态文件私有权限：{error}").format(error=exc)
+        ) from exc
 
 
 def restrict_private(path: Path, *, directory: bool) -> None:
+    if os.name == "nt":
+        try:
+            os.chmod(path, 0o700 if directory else 0o600)
+        except OSError:
+            pass
+        _restrict_windows(path, directory=directory)
+        return
     try:
         os.chmod(path, 0o700 if directory else 0o600)
-    except OSError:
-        pass
-    if os.name == "nt":
-        _restrict_windows(path, directory=directory)
+    except OSError as exc:
+        if directory:
+            raise RemoteError(
+                tr("无法设置状态目录私有权限：{error}").format(error=exc)
+            ) from exc
+        raise RemoteError(
+            tr("无法设置状态文件私有权限：{error}").format(error=exc)
+        ) from exc
 
 
 def ensure_private_dir(path: Path) -> Path:
     raw = Path(os.path.abspath(path))
-    if raw.exists() or os.path.lexists(raw):
-        if raw.is_symlink() or not raw.is_dir():
+    if os.name == "nt":
+        offender = safeio.windows_reparse_component(raw)
+        if offender is not None:
+            raise RemoteError(
+                tr("状态目录不是真实目录：{path}").format(path=offender)
+            )
+    existed = os.path.lexists(raw)
+    if existed:
+        try:
+            st = os.lstat(raw)
+        except OSError as exc:
+            raise RemoteError(
+                tr("无法检查状态目录：{error}").format(error=exc)
+            ) from exc
+        if safeio.stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
             raise RemoteError(
                 tr("状态目录不是真实目录：{path}").format(path=raw)
             )
@@ -105,13 +125,42 @@ def ensure_private_dir(path: Path) -> Path:
         raise RemoteError(
             tr("无法创建状态目录：{error}").format(error=exc)
         ) from exc
-    restrict_private(raw, directory=True)
+    try:
+        st = os.lstat(raw)
+        if safeio.stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            raise RemoteError(
+                tr("状态目录不是真实目录：{path}").format(path=raw)
+            )
+        restrict_private(raw, directory=True)
+    except BaseException:
+        try:
+            raw.rmdir()
+        except OSError:
+            pass
+        raise
     return raw
 
 
+def _reject_unsafe_target(path: Path) -> None:
+    if not os.path.lexists(path):
+        return
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise RemoteError(
+            tr("无法读取状态文件：{error}").format(error=exc)
+        ) from exc
+    if safeio.stat_is_reparse(st) or not stat.S_ISREG(st.st_mode):
+        raise RemoteError(
+            tr("状态文件不是真实普通文件：{path}").format(path=path)
+        )
+
+
 def write_private_file(path: Path, data: bytes) -> None:
-    ensure_private_dir(path.parent)
-    tmp = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
+    target = Path(os.path.abspath(path))
+    ensure_private_dir(target.parent)
+    _reject_unsafe_target(target)
+    tmp = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
@@ -138,21 +187,40 @@ def write_private_file(path: Path, data: bytes) -> None:
         raise
     else:
         os.close(fd)
-    os.replace(tmp, path)
-    restrict_private(path, directory=False)
+    os.replace(tmp, target)
+    restrict_private(target, directory=False)
 
 
 def read_private_file(path: Path) -> bytes:
+    target = Path(os.path.abspath(path))
     try:
-        return path.read_bytes()
+        st = os.lstat(target)
     except OSError as exc:
         raise RemoteError(
             tr("无法读取状态文件：{error}").format(error=exc)
         ) from exc
+    if safeio.stat_is_reparse(st) or not stat.S_ISREG(st.st_mode):
+        raise RemoteError(
+            tr("状态文件不是真实普通文件：{path}").format(path=target)
+        )
+    try:
+        fd = safeio.open_regular_readonly(target, expected=st)
+    except OSError as exc:
+        raise RemoteError(
+            tr("无法读取状态文件：{error}").format(error=exc)
+        ) from exc
+    try:
+        return safeio.read_all_fd(fd)
+    except OSError as exc:
+        raise RemoteError(
+            tr("无法读取状态文件：{error}").format(error=exc)
+        ) from exc
+    finally:
+        os.close(fd)
 
 
 def read_private_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
-    if not path.exists():
+    if not os.path.lexists(path):
         return default
     try:
         value = json.loads(read_private_file(path).decode("utf-8"))
@@ -308,7 +376,8 @@ class DeviceIdentity:
 
 
 def _identity_paths(state_dir: Path) -> tuple[Path, Path, Path]:
-    base = ensure_private_dir(state_dir) / _IDENTITY_DIR
+    base_root = ensure_private_dir(state_dir)
+    base = ensure_private_dir(base_root / _IDENTITY_DIR)
     return base, base / "cert.pem", base / "key.pem"
 
 
