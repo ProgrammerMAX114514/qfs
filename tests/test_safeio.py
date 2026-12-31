@@ -21,9 +21,11 @@ import pytest
 
 from qfs import safeio
 from qfs.errors import PlanError, ScanError, SourceChangedError
+from qfs.exclude import ExcludeRules
 from qfs.fs import make_path_key
-from qfs.hashing import hash_file_stable
-from qfs.models import Entry, EntryKind
+from qfs.hashing import hash_file_stable, hash_root
+from qfs.models import Entry, EntryKind, Role
+from qfs.net.audit import AuditLog
 from qfs.sink import LocalFileSink, PermanentTransferError
 from qfs.sync import _create_directories
 from qfs.transfer import transfer_file
@@ -101,6 +103,63 @@ def test_open_beneath_rejects_symlinked_components(tmp_path) -> None:
             safeio.open_beneath(root, "link.bin")
     finally:
         _remove_link(link_file)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 8.3 short paths")
+def test_windows_short_path_handles_resolve_to_long_names(tmp_path) -> None:
+    import blake3
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    def short_path(path: Path) -> Path:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = kernel32.GetShortPathNameW(
+            ctypes.c_wchar_p(str(path)), buffer, len(buffer)
+        )
+        if length == 0 or length >= len(buffer):
+            return path
+        return Path(buffer.value)
+
+    root = tmp_path / "short-root"
+    root.mkdir()
+    data = b"short path payload"
+    target = root / "payload.bin"
+    target.write_bytes(data)
+    short_root = short_path(root)
+    short_target = short_path(target)
+    if short_root == root and short_target == target:
+        pytest.skip("8.3 short names are unavailable on this volume")
+    expected = os.lstat(target)
+
+    fd = safeio.open_regular_readonly(short_target, expected=expected)
+    try:
+        assert safeio.read_all_fd(fd) == data
+    finally:
+        os.close(fd)
+    os.close(safeio.open_regular_update(short_target, expected=expected))
+    fd = safeio.open_beneath(short_root, "payload.bin", expected=expected)
+    try:
+        assert safeio.read_all_fd(fd) == data
+    finally:
+        os.close(fd)
+    assert safeio.windows_long_path(short_target) == os.path.normcase(
+        os.path.normpath(os.path.realpath(target))
+    )
+
+    digest, _st = hash_file_stable(
+        short_target, root=short_root, rel_path="payload.bin"
+    )
+    assert digest == blake3.blake3(data).digest()
+    build = hash_root(short_root, Role.SRC, ExcludeRules(()))
+    assert list(build.snapshot.entries) == ["payload.bin"]
+
+    state = short_root / "audit-state"
+    audit = AuditLog(state)
+    audit.write(operation="short_path", result="ok")
+    verification = AuditLog.verify_existing(state)
+    assert verification.current_records == 1
+    assert verification.last_seq == 1
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows handle validation")

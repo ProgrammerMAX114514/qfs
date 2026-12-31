@@ -205,6 +205,29 @@ def windows_handle_path(fd: int) -> str:
     return os.path.normcase(os.path.normpath(value))
 
 
+def windows_long_path(path: Path) -> str:
+    """Normalize a Windows path to its long-name form without resolving links.
+
+    ``GetLongPathNameW`` expands 8.3 short-name components (for example
+    ``PROGRA~1``) to their long names but leaves junctions and other reparse
+    points in place, so a path that traverses a reparse point still differs
+    from the opened handle's final path.
+    """
+    raw = os.path.abspath(os.fspath(path))
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\\\" + raw[8:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    kernel32 = _kernel32()
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = kernel32.GetLongPathNameW(
+        ctypes.c_wchar_p(raw), buffer, len(buffer)
+    )
+    if length == 0 or length >= len(buffer):
+        raise PermissionError("expected path could not be normalized")
+    return os.path.normcase(os.path.normpath(buffer.value))
+
+
 def windows_handle_reparse(fd: int) -> bool:
     """Return whether an open Windows fd refers to a reparse point."""
     import msvcrt
@@ -220,10 +243,13 @@ def windows_handle_reparse(fd: int) -> bool:
 
 
 def _validate_windows_handle(fd: int, expected_path: Path) -> None:
-    expected = os.path.normcase(os.path.normpath(os.path.abspath(expected_path)))
+    expected = windows_long_path(expected_path)
     actual = windows_handle_path(fd)
     if actual != expected:
-        raise PermissionError("file handle resolved to a different path")
+        raise PermissionError(
+            "file handle resolved to a different path: "
+            f"expected {expected}, got {actual}"
+        )
     if windows_handle_reparse(fd):
         raise PermissionError("file handle refers to a reparse point")
 
@@ -261,6 +287,8 @@ def _long_path(path: Path) -> str:
         return absolute
     if absolute.startswith("\\\\"):
         return "\\\\?\\UNC\\" + absolute.lstrip("\\")
+    # The \\?\ prefix allows long paths but does not expand 8.3 short names;
+    # handle-path validation normalizes the expected path separately.
     return "\\\\?\\" + absolute
 
 

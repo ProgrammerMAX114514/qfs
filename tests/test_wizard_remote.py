@@ -780,26 +780,33 @@ def test_wizard_remote_browser_pagination_load_more(tmp_path, monkeypatch) -> No
                     app.push_screen(screen)
                     await _wait(
                         lambda: isinstance(app.screen, RemoteBrowserScreen)
-                        and len(app.screen._entries) == 2,
+                        and len(app.screen._entries) == 2
+                        and app.screen.query("#rb-entry-1")
+                        and app.screen.query("#rbrowse-more"),
                         pilot,
                     )
                     assert app.screen._next_cursor == "dir1"
-                    assert app.screen.query("#rbrowse-more")
                     await pilot.click("#rbrowse-more")
                     await _wait(
-                        lambda: len(app.screen._entries) == 4, pilot
+                        lambda: len(app.screen._entries) == 4
+                        and not app.screen._busy
+                        and app.screen.query("#rb-entry-3")
+                        and app.screen.query("#rbrowse-more"),
+                        pilot,
                     )
                     assert app.screen._next_cursor == "dir3"
                     await pilot.click("#rbrowse-more")
                     await _wait(
                         lambda: len(app.screen._entries) == 5
-                        and app.screen._next_cursor is None,
+                        and not app.screen._busy
+                        and app.screen._next_cursor is None
+                        and app.screen.query("#rb-entry-4")
+                        and not app.screen.query("#rbrowse-more"),
                         pilot,
                     )
                     assert {entry["name"] for entry in app.screen._entries} == {
                         f"dir{index}" for index in range(5)
                     }
-                    assert not app.screen.query("#rbrowse-more")
 
             asyncio.run(scenario())
     finally:
