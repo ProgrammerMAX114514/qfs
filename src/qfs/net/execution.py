@@ -53,6 +53,7 @@ from qfs.fs import (
     locked_roots,
 )
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.models import Entry, EntryKind, HashSnapshot, Role, TransferItem
 from qfs.net.permissions import RootMode, mode_allows
 from qfs.net.protocol import FrameType, pack_envelope, unpack_envelope
@@ -381,6 +382,15 @@ class AgentExecution:
                     plan_digest=fingerprint,
                 )
             except OSError as exc:
+                log_event(
+                    "error",
+                    "net.execution",
+                    "audit.write_failed",
+                    client_id=client_id,
+                    alias=alias,
+                    op="exec_begin",
+                    exc=exc,
+                )
                 raise RemoteError(
                     tr("无法写入审计日志，已拒绝执行。"), code="audit_failed"
                 ) from exc
@@ -415,10 +425,31 @@ class AgentExecution:
             execution.lock_context = lock_context
             try:
                 execution._prepare()
-            except BaseException:
+            except BaseException as exc:
+                log_event(
+                    "warning",
+                    "net.execution",
+                    "exec.prepare_failed",
+                    exec_id=exec_id,
+                    client_id=client_id,
+                    alias=alias,
+                    exc=exc,
+                )
                 execution.abort_silent()
                 execution.close()
                 raise
+            log_event(
+                "info",
+                "net.execution",
+                "exec.started",
+                exec_id=exec_id,
+                client_id=client_id,
+                alias=alias,
+                subpath=subpath,
+                transfers=len(plan.transfers),
+                deletions=len(plan.deletions),
+                obstacles=len(obstacles),
+            )
             return execution
         except BaseException:
             if not locals().get("execution", None):
@@ -632,10 +663,27 @@ class AgentExecution:
 
     def _fail_stream(self, state: _Upload, code: str) -> None:
         self._active.pop(state.stream_id, None)
+        log_event(
+            "warning",
+            "net.execution",
+            "file.stream_failed",
+            exec_id=self.exec_id,
+            client_id=self.client_id,
+            stream_id=state.stream_id,
+            rel_path=state.item.entry.rel_path,
+            error_code=code,
+        )
         try:
             state.sink.abort()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_event(
+                "debug",
+                "net.execution",
+                "file.abort_failed",
+                exec_id=self.exec_id,
+                stream_id=state.stream_id,
+                exc=exc,
+            )
         self.send_error(state.stream_id, code)
 
     def end_stream(self, stream_id: int, params: dict[str, Any]) -> dict[str, Any]:
@@ -652,11 +700,33 @@ class AgentExecution:
         try:
             result = state.sink.finish()
         except DigestMismatchError as exc:
+            log_event(
+                "warning",
+                "net.execution",
+                "file.commit_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                stream_id=stream_id,
+                rel_path=entry.rel_path,
+                error_code="digest_mismatch",
+                exc=exc,
+            )
             self._active.pop(stream_id, None)
             raise RemoteError(
                 tr("远端校验 BLAKE3 摘要不一致。"), code="digest_mismatch"
             ) from exc
         except Exception as exc:
+            log_event(
+                "warning",
+                "net.execution",
+                "file.commit_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                stream_id=stream_id,
+                rel_path=entry.rel_path,
+                error_code="commit_failed",
+                exc=exc,
+            )
             self._fail_stream(state, "commit_failed")
             raise RemoteError(
                 tr("远端无法提交目标文件。"), code="commit_failed"
@@ -667,11 +737,29 @@ class AgentExecution:
         self._finished_jobs.add(state.job_key)
         self.record.add_completed(state.job_key, result)
         self.transferred += 1
+        log_event(
+            "debug",
+            "net.execution",
+            "file.committed",
+            exec_id=self.exec_id,
+            client_id=self.client_id,
+            stream_id=stream_id,
+            rel_path=entry.rel_path,
+            size=entry.size,
+        )
         return {"entry": _entry_to_wire(result)}
 
     def cancel_stream(self, stream_id: int) -> None:
         state = self._active.pop(stream_id, None)
         if state is not None:
+            log_event(
+                "info",
+                "net.execution",
+                "file.cancelled",
+                exec_id=getattr(self, "exec_id", None),
+                client_id=getattr(self, "client_id", None),
+                stream_id=stream_id,
+            )
             try:
                 state.sink.abort()
             except Exception:
@@ -704,9 +792,19 @@ class AgentExecution:
                 plan_digest=self.fingerprint,
                 quarantine_id=self.quarantine_id,
             )
-        except OSError:
+        except OSError as exc:
             audit_ok = False
             self.failures.append({"code": "audit_failed"})
+            log_event(
+                "error",
+                "net.execution",
+                "audit.write_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                alias=self.alias,
+                op="exec_finish",
+                exc=exc,
+            )
         if not audit_ok:
             self._set_failure_status(
                 "failed" if status == "completed" else "interrupted"
@@ -723,7 +821,16 @@ class AgentExecution:
                     upserts=self.upserts,
                     delete_path_keys=self.quarantine_remove_keys,
                 )
-        except QfsError:
+        except QfsError as exc:
+            log_event(
+                "error",
+                "net.execution",
+                "exec.table_update_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                alias=self.alias,
+                exc=exc,
+            )
             self.failures.append({"code": "table_update_failed"})
             table_error = True
         if status == "completed" and not self.failures and not table_error:
@@ -787,6 +894,19 @@ class AgentExecution:
         summary = self._summary_dict()
         summary["exit_code"] = 0 if status == "completed" and not self.failures else 1
         self._audit_finish(summary)
+        log_event(
+            "info" if summary["exit_code"] == 0 else "warning",
+            "net.execution",
+            "exec.finished",
+            exec_id=self.exec_id,
+            client_id=self.client_id,
+            alias=self.alias,
+            result=status if summary["exit_code"] == 0 else "failed",
+            transferred=self.transferred,
+            deleted=self.deleted,
+            failures=len(self.failures),
+            bytes_received=self.bytes_received,
+        )
         return summary
 
     def _set_failure_status(self, status: str) -> None:
@@ -827,8 +947,17 @@ class AgentExecution:
                     self.failures[0]["code"] if self.failures else None
                 ),
             )
-        except OSError:
-            pass
+        except OSError as exc:
+            log_event(
+                "error",
+                "net.execution",
+                "audit.write_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                alias=self.alias,
+                op="exec_finish",
+                exc=exc,
+            )
 
     def finish(self) -> dict[str, Any]:
         return self._record_result("completed")
@@ -955,6 +1084,16 @@ def serve_execution(
                             message.stream_id, "unknown_operation"
                         )
                 except RemoteError as exc:
+                    log_event(
+                        "warning",
+                        "net.execution",
+                        "exec.request_failed",
+                        exec_id=execution.exec_id,
+                        client_id=execution.client_id,
+                        op=op,
+                        error_code=exc.code or "internal_error",
+                        exc=exc,
+                    )
                     execution.send_error(
                         message.stream_id,
                         exc.code or "internal_error",
@@ -962,19 +1101,56 @@ def serve_execution(
                     )
                     if exc.code in ("unpaired", "trust_error"):
                         return
-                except LockError:
+                except LockError as exc:
+                    log_event(
+                        "warning",
+                        "net.execution",
+                        "exec.request_failed",
+                        exec_id=execution.exec_id,
+                        client_id=execution.client_id,
+                        op=op,
+                        error_code="lock_busy",
+                        exc=exc,
+                    )
                     execution.send_error(
                         message.stream_id,
                         "lock_busy",
                         {"root": execution.alias},
                     )
-                except TableError:
+                except TableError as exc:
+                    log_event(
+                        "warning",
+                        "net.execution",
+                        "exec.request_failed",
+                        exec_id=execution.exec_id,
+                        client_id=execution.client_id,
+                        op=op,
+                        error_code="table_error",
+                        exc=exc,
+                    )
                     execution.send_error(message.stream_id, "table_error")
-                except Exception:
+                except Exception as exc:
+                    log_event(
+                        "error",
+                        "net.execution",
+                        "exec.request_failed",
+                        exec_id=execution.exec_id,
+                        client_id=execution.client_id,
+                        op=op,
+                        error_code="internal_error",
+                        exc=exc,
+                    )
                     execution.send_error(
                         message.stream_id, "internal_error"
                     )
-    except (RemoteError, OSError):
-        pass
+    except (RemoteError, OSError) as exc:
+        log_event(
+            "warning",
+            "net.execution",
+            "exec.connection_lost",
+            exec_id=getattr(execution, "exec_id", None),
+            client_id=getattr(execution, "client_id", None),
+            exc=exc,
+        )
     finally:
         execution.close()

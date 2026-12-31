@@ -24,6 +24,7 @@ from typing import Any
 
 from qfs.errors import CancelledError, ProtocolError, RemoteError
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.limits import NetLimits
 from qfs.terminal import sanitize_terminal_text
 from qfs.net.protocol import (
@@ -236,6 +237,13 @@ class Dispatcher:
             base = max(self._last_activity, started)
             deadline = base + self.idle_limit(kind)
         if now >= deadline:
+            log_event(
+                "warning",
+                "net.client",
+                "request.timeout",
+                kind=kind,
+                timeout=timeout,
+            )
             raise RemoteError(tr("等待远端响应超时。"), code="timeout")
 
     # ---- stream bookkeeping ---------------------------------------------
@@ -268,12 +276,24 @@ class Dispatcher:
     def fail(self, error: BaseException) -> None:
         """Mark the connection unusable and wake every waiter."""
         with self._lock:
-            if self._fatal is None:
+            first = self._fatal is None
+            if first:
                 self._fatal = error
             fatal = self._fatal
             handlers = list(self._handlers.values())
             self._handlers.clear()
             self._closed = True
+        if first:
+            code = getattr(error, "code", None)
+            log_event(
+                "warning"
+                if code or not isinstance(error, RemoteError)
+                else "debug",
+                "net.client",
+                "dispatcher.failed",
+                error_code=code,
+                exc=error,
+            )
         self._stop.set()
         self.transport.close()
         for handler in handlers:
@@ -346,6 +366,12 @@ class Dispatcher:
             try:
                 self.transport.send_message(FrameType.CONTROL, 0, payload)
             except RemoteError as exc:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "heartbeat.failed",
+                    exc=exc,
+                )
                 self.fail(exc)
                 return
 
@@ -357,6 +383,13 @@ class Dispatcher:
                 continue
             elapsed = time.monotonic() - since
             if elapsed >= self.limits.send_stall:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "send.stalled",
+                    elapsed=round(elapsed, 3),
+                    limit=self.limits.send_stall,
+                )
                 self.fail(
                     RemoteError(tr("向远端发送数据超时。"), code="timeout")
                 )
@@ -390,8 +423,15 @@ class Dispatcher:
         if handler is not None:
             try:
                 handler.feed(message)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "stream.feed_failed",
+                    stream_id=message.stream_id,
+                    frame_type=str(message.ftype),
+                    exc=exc,
+                )
 
     # ---- sending --------------------------------------------------------
 

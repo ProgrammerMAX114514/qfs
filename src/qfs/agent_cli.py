@@ -25,6 +25,7 @@ import time
 from qfs.agent_config import AgentConfigStore, effective_config
 from qfs.errors import QfsError, UsageError
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.audit import AuditError, AuditLog
 from qfs.net.identity import (
     PeerStore,
@@ -78,6 +79,11 @@ def _agent_key_loop(server: AgentServer, console: Console) -> None:
             return
         if key in ("p", "P"):
             invite = server.invitations.create_invitation()
+            log_event(
+                "info",
+                "agent.cli",
+                "pair.invitation_created",
+            )
             console.message(
                 tr(
                     "一次性配对码：{code}（5 分钟内有效，仅可使用一次）"
@@ -99,6 +105,13 @@ def _run_agent_foreground(args: argparse.Namespace, console: Console) -> int:
         )
     server = AgentServer(config)
     host, port = server.bind()
+    log_event(
+        "info",
+        "agent.cli",
+        "agent.started",
+        listen=format_endpoint(host, port),
+        device_id=server.identity.device_id,
+    )
     console.message(
         tr("qfs agent 已启动，监听 {address}").format(
             address=format_endpoint(host, port)
@@ -137,6 +150,7 @@ def _run_agent_foreground(args: argparse.Namespace, console: Console) -> int:
         pass
     finally:
         server.stop()
+    log_event("info", "agent.cli", "agent.stopped")
     console.message(tr("qfs agent 已停止。"))
     return 0
 
@@ -246,6 +260,12 @@ def run_agent_command(args: argparse.Namespace, console: Console) -> int:
             return 0
         if sub == "revoke":
             removed = clients.revoke(args.selector)
+            log_event(
+                "info",
+                "agent.cli",
+                "trust.client_revoked",
+                device_id=removed.device_id,
+            )
             console.message(
                 tr("已撤销客户端信任：{device}").format(
                     device=sanitize_terminal_text(removed.device_id[:16])
@@ -258,6 +278,12 @@ def run_agent_command(args: argparse.Namespace, console: Console) -> int:
             try:
                 result = AuditLog.verify_existing(store.state_dir)
             except AuditError as exc:
+                log_event(
+                    "warning",
+                    "agent.cli",
+                    "audit.verify_failed",
+                    exc=exc,
+                )
                 console.error(
                     tr("错误：{message}").format(
                         message=sanitize_terminal_text(str(exc))
@@ -293,7 +319,26 @@ def run_pair_command(args: argparse.Namespace, console: Console) -> int:
         raise UsageError(tr("未输入配对码。")) from exc
     if not code.strip():
         raise UsageError(tr("配对码不能为空。"))
-    peer = pair_with_agent(host, port, code, name=args.name)
+    try:
+        peer = pair_with_agent(host, port, code, name=args.name)
+    except QfsError as exc:
+        log_event(
+            "warning",
+            "agent.pair",
+            "pair.failed",
+            host=host,
+            port=port,
+            exc=exc,
+        )
+        raise
+    log_event(
+        "info",
+        "agent.pair",
+        "pair.completed",
+        host=host,
+        port=port,
+        device_id=peer.id,
+    )
     console.message(
         tr("已配对设备：{name}（{id}）@{address}").format(
             name=sanitize_terminal_text(peer.name),
@@ -337,6 +382,12 @@ def run_peer_command(args: argparse.Namespace, console: Console) -> int:
         return 0
     if command == "remove":
         removed = store.remove(args.selector)
+        log_event(
+            "info",
+            "agent.cli",
+            "trust.peer_removed",
+            device_id=removed.id,
+        )
         console.message(
             tr("已移除设备：{name}（{id}）").format(
                 name=sanitize_terminal_text(removed.name),

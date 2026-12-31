@@ -25,6 +25,7 @@ from typing import Any
 from qfs.errors import PortableError, RemoteError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.models import HashSnapshot, Role
 from qfs.net.dispatch import (
     Dispatcher,
@@ -123,11 +124,25 @@ class RemoteSession:
         )
         peer = next((p for p in candidates if p.id == fingerprint), None)
         if peer is None:
+            log_event(
+                "warning",
+                "net.client",
+                "auth.peer_mismatch",
+                alias=target.alias,
+            )
             self.transport.close()
             raise RemoteError(
                 tr("远端证书与已配对设备不匹配。"), code="unpaired"
             )
         self.peer: Peer = peer
+        log_event(
+            "info",
+            "net.client",
+            "session.established",
+            alias=target.alias,
+            peer_id=peer.id,
+            device_id=self.identity.device_id,
+        )
         _warn_expiry_once(
             certificate_expiry_warning(
                 self.identity.certificate,
@@ -141,7 +156,15 @@ class RemoteSession:
         if negotiate:
             try:
                 self.dispatcher.negotiate()
-            except BaseException:
+            except BaseException as exc:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "session.negotiate_failed",
+                    alias=target.alias,
+                    peer_id=peer.id,
+                    exc=exc,
+                )
                 self.dispatcher.close()
                 raise
 
@@ -152,6 +175,13 @@ class RemoteSession:
         self.close()
 
     def close(self) -> None:
+        log_event(
+            "debug",
+            "net.client",
+            "session.closing",
+            alias=self.target.alias,
+            peer_id=self.peer.id,
+        )
         self.dispatcher.close()
 
     def call(

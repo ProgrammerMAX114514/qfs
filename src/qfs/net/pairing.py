@@ -32,6 +32,7 @@ from spake2.spake2 import SPAKE2_A, SPAKE2_B, SPAKEError
 
 from qfs.errors import ProtocolError, RemoteError, UsageError
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.identity import (
     DeviceIdentity,
     Peer,
@@ -714,11 +715,20 @@ def pair_with_agent(
             raise RemoteError(
                 tr("远端配对确认无效，可能遭遇中间人攻击。")
             )
-        return peers.add(
+        peer = peers.add(
             cert_pem=server_cert_pem,
             host=host,
             port=port,
             name=name or host,
         )
+        log_event(
+            "info",
+            "net.pairing",
+            "pair.completed",
+            device_id=peer.id,
+            host=host,
+            port=port,
+        )
+        return peer
     finally:
         transport.close()

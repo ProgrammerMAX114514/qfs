@@ -32,6 +32,7 @@ from typing import Any, Iterator
 
 from qfs import safeio
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.identity import ensure_private_dir, iso_now, restrict_private
 
 _MAX_AUDIT_BYTES = 10 * 1024 * 1024
@@ -1038,6 +1039,18 @@ class AuditLog:
                     rotated_size=rotated_size,
                 )
                 self._write_head_locked(new_head)
+                log_event(
+                    "debug",
+                    "net.audit",
+                    "audit.recorded",
+                    operation=operation,
+                    result=result,
+                    device=device,
+                    alias=alias,
+                    subpath=subpath,
+                    error_code=error_code,
+                    bytes_transferred=bytes_transferred,
+                )
 
     # ---- verification ---------------------------------------------------
 

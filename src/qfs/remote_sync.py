@@ -36,6 +36,7 @@ from qfs.exclude import ExcludeRules
 from qfs.fs import validate_root
 from qfs.hashing import hash_root
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.terminal import sanitize_terminal_text
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
 from qfs.net.client import (
@@ -795,6 +796,13 @@ def _run_remote_transfer(
 
     if cancelled_run:
         summary = execution.abort() or {}
+        log_event(
+            "warning",
+            "remote_sync",
+            "remote.sync.cancelled",
+            alias=execution.alias if hasattr(execution, "alias") else None,
+            transferred=transferred,
+        )
         message = tr(
             "已取消；已完成文件保留，续传进度已保存，未执行镜像删除。"
         )
@@ -975,11 +983,24 @@ def sync_remote(
                 no_quarantine=no_quarantine,
             )
         ):
+            log_event(
+                "info",
+                "remote_sync",
+                "remote.delete.cancelled",
+            )
             raise CancelledError(tr("已取消删除；未修改目标。"))
     result = execute_remote_prepared(
         prepared,
         emit=console.message,
         console=console,
+    )
+    log_event(
+        "info",
+        "remote_sync",
+        "remote.sync.finished",
+        exit_code=result.exit_code,
+        transferred=result.transferred,
+        deleted=result.deleted,
     )
     return result.exit_code
 
