@@ -422,6 +422,12 @@ def _load_catalog() -> None:
         tw="目標父路徑不是真實目錄：{path}",
         hk="目標父路徑不是真實目錄：{path}",
     )
+    _register(
+        "目标父目录已变化：{path}",
+        en="Destination parent directory has changed: {path}",
+        tw="目標父目錄已變更：{path}",
+        hk="目標父目錄已變更：{path}",
+    )
 
     # ---- hash tables ---------------------------------------------------
     _register(

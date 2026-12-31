@@ -23,6 +23,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from qfs import safeio
 from qfs.errors import (
     CancelledError,
     ProtocolError,
@@ -352,6 +353,38 @@ class RemoteExecution:
             )
         return src_path, entry.size
 
+    def _open_source(self, item) -> int:
+        entry = item.entry
+        src_path = fs_join(self.src_root, entry.rel_path)
+        try:
+            st = os.lstat(api_path(src_path))
+        except FileNotFoundError as exc:
+            raise SourceChangedError(
+                tr("源文件已不存在：{path}").format(path=entry.rel_path)
+            ) from exc
+        if _stat_is_reparse(st) or not stat.S_ISREG(st.st_mode):
+            raise SourceChangedError(
+                tr("源路径不再是普通文件：{path}").format(path=entry.rel_path)
+            )
+        if st.st_size != entry.size:
+            raise SourceChangedError(
+                tr("源文件大小已变化：{path}").format(path=entry.rel_path)
+            )
+        try:
+            fd = safeio.open_beneath(
+                self.src_root, entry.rel_path, expected=st
+            )
+        except OSError as exc:
+            raise SourceChangedError(
+                tr("源路径不再是普通文件：{path}").format(path=entry.rel_path)
+            ) from exc
+        if os.fstat(fd).st_size != entry.size:
+            os.close(fd)
+            raise SourceChangedError(
+                tr("源文件大小已变化：{path}").format(path=entry.rel_path)
+            )
+        return fd
+
     def upload(
         self,
         item,
@@ -406,20 +439,15 @@ class RemoteExecution:
                 remaining = size - offset
                 sent = offset
                 if remaining > 0:
+                    src_fd = self._open_source(item)
                     try:
-                        handle = open(api_path(src_path), "rb", buffering=0)
-                    except OSError as exc:
-                        raise TransferError(
-                            tr("无法打开源文件：{exc}").format(exc=exc)
-                        ) from exc
-                    try:
-                        handle.seek(offset)
+                        os.lseek(src_fd, offset, os.SEEK_SET)
                         while remaining > 0:
                             if control is not None:
                                 control.checkpoint()
                             available = channel.wait_credit(control)
                             chunk_len = min(COPY_CHUNK, remaining, available)
-                            chunk = handle.read(chunk_len)
+                            chunk = os.read(src_fd, chunk_len)
                             if not chunk:
                                 raise SourceChangedError(
                                     tr("源文件在读取时缩短：{path}").format(
@@ -452,7 +480,7 @@ class RemoteExecution:
                             if control is not None and token is not None:
                                 control.set_progress(token, sent, len(chunk))
                     finally:
-                        handle.close()
+                        os.close(src_fd)
                 channel.send_request("file_end", {}, control=control)
                 header, _body = channel.wait_response(control=control)
                 raw_entry = header.get("entry")

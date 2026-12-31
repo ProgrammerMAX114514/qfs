@@ -25,6 +25,7 @@ from pathlib import Path
 
 import blake3
 
+from qfs import safeio
 from qfs.errors import CancelledError, RootError, TransferError
 from qfs.fs import (
     _stat_is_reparse,
@@ -123,8 +124,12 @@ def valid_committed(
     if meta_st.st_size > 64 * 1024:
         return None
     try:
-        with open(api_path(meta_path), "r", encoding="utf-8") as handle:
-            data = json.load(handle)
+        fd = safeio.open_regular_readonly(meta_path, expected=meta_st)
+        try:
+            raw = safeio.read_all_fd(fd)
+        finally:
+            os.close(fd)
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, UnicodeError):
         return None
     if not isinstance(data, dict):
@@ -175,11 +180,10 @@ def discard_resume(part_path: Path, meta_path: Path) -> None:
         pass
 
 
-def _truncate_part(part_path: Path, length: int) -> None:
-    flags = os.O_RDWR
-    if hasattr(os, "O_BINARY"):
-        flags |= os.O_BINARY
-    fd = os.open(api_path(part_path), flags)
+def _truncate_part(
+    part_path: Path, length: int, *, expected: os.stat_result | None = None
+) -> None:
+    fd = safeio.open_regular_update(part_path, expected=expected)
     try:
         os.ftruncate(fd, length)
         os.fsync(fd)
@@ -191,19 +195,24 @@ def _hash_part_prefix(
     part_path: Path,
     length: int,
     checkpoint: Callable[[], None] | None = None,
+    *,
+    expected: os.stat_result | None = None,
 ) -> blake3.blake3 | None:
     hasher = blake3.blake3()
     remaining = length
     try:
-        with open(api_path(part_path), "rb", buffering=0) as handle:
+        fd = safeio.open_regular_readonly(part_path, expected=expected)
+        try:
             while remaining > 0:
                 if checkpoint is not None:
                     checkpoint()
-                chunk = handle.read(min(COPY_CHUNK, remaining))
+                chunk = os.read(fd, min(COPY_CHUNK, remaining))
                 if not chunk:
                     return None
                 hasher.update(chunk)
                 remaining -= len(chunk)
+        finally:
+            os.close(fd)
     except TransferError:
         raise
     except OSError:
@@ -355,12 +364,15 @@ class LocalFileSink:
                 discard_resume(self.part_path, self.meta_path)
                 committed = 0
             elif part_st.st_size > committed:
-                _truncate_part(self.part_path, committed)
+                _truncate_part(self.part_path, committed, expected=part_st)
 
         self.prefix_committed = committed
         if committed > 0:
             hasher = _hash_part_prefix(
-                self.part_path, committed, self._checkpoint_cb
+                self.part_path,
+                committed,
+                self._checkpoint_cb,
+                expected=part_st,
             )
             if hasher is None:
                 discard_resume(self.part_path, self.meta_path)
@@ -462,6 +474,14 @@ class LocalFileSink:
                 api_path(self.part_path),
                 ns=(self.entry.mtime_ns, self.entry.mtime_ns),
             )
+            try:
+                ensure_safe_parents(
+                    self.dst_root,
+                    self.target_rel,
+                    expected_parent=self.parent_st,
+                )
+            except RootError as exc:
+                raise PermanentTransferError(str(exc)) from exc
             try:
                 atomic_replace(self.part_path, self.target)
             except OSError as exc:

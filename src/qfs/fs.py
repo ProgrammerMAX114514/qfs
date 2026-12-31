@@ -466,12 +466,19 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
     return result
 
 
-def ensure_safe_parents(root: Path, rel_path: str) -> None:
+def ensure_safe_parents(
+    root: Path,
+    rel_path: str,
+    *,
+    expected_parent: os.stat_result | None = None,
+) -> None:
     """Verify that no existing parent component is a link or reparse point."""
     validate_rel_path(rel_path)
     parts = rel_path.split("/")[:-1]
     current = root
-    for part in parts:
+    if expected_parent is not None and not parts:
+        _check_expected_parent(current, expected_parent)
+    for index, part in enumerate(parts):
         current = current / part
         raw = api_path(current)
         if not os.path.lexists(raw):
@@ -481,6 +488,29 @@ def ensure_safe_parents(root: Path, rel_path: str) -> None:
             raise RootError(
                 tr("目标父路径不是真实目录：{path}").format(path=current)
             )
+        if expected_parent is not None and index == len(parts) - 1:
+            _check_expected_parent(current, expected_parent)
+
+
+def _check_expected_parent(
+    parent: Path, expected: os.stat_result
+) -> None:
+    st = os.lstat(api_path(parent))
+    if _stat_is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+        raise RootError(
+            tr("目标父路径不是真实目录：{path}").format(path=parent)
+        )
+    if (
+        expected.st_ino
+        and st.st_ino
+        and (
+            st.st_dev != expected.st_dev
+            or st.st_ino != expected.st_ino
+        )
+    ):
+        raise RootError(
+            tr("目标父目录已变化：{path}").format(path=parent)
+        )
 
 
 def lstat_entry(root: Path, rel_path: str) -> os.stat_result | None:

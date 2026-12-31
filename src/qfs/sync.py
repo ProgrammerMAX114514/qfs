@@ -42,6 +42,7 @@ from qfs.fs import (
     _stat_is_reparse,
     api_path,
     ensure_roots_distinct,
+    ensure_safe_parents,
     ensure_state_subdir,
     free_space,
     fs_join,
@@ -455,6 +456,7 @@ def _quarantine_obstacles(
                     tr("障碍类型已变化：{path}").format(path=source)
                 )
             stored = run_dir / f"{index:04d}.obstacle"
+            ensure_safe_parents(dst_root, dst_entry.rel_path)
             os.rename(api_path(source), api_path(stored))
             records.append(
                 QuarantineRecord(
@@ -498,6 +500,10 @@ def _delete_obstacle_tree(
 ) -> None:
     _check_cancelled(cancel_event)
     raw = api_path(fs_join(dst_root, rel_path))
+    try:
+        ensure_safe_parents(dst_root, rel_path)
+    except RootError as exc:
+        raise PlanError(str(exc)) from exc
     try:
         st = os.lstat(raw)
     except FileNotFoundError:
@@ -611,6 +617,10 @@ def _create_directories(
     for entry in ordered:
         path = fs_join(dst_root, entry.rel_path)
         raw = api_path(path)
+        try:
+            ensure_safe_parents(dst_root, entry.rel_path)
+        except RootError as exc:
+            raise PlanError(str(exc)) from exc
         if not os.path.lexists(raw):
             try:
                 os.mkdir(raw)
@@ -634,6 +644,10 @@ def _create_directories(
                     path=entry.rel_path
                 )
             )
+        try:
+            ensure_safe_parents(dst_root, entry.rel_path)
+        except RootError as exc:
+            raise PlanError(str(exc)) from exc
         updates.append(
             Entry(
                 rel_path=entry.rel_path,
@@ -666,6 +680,11 @@ def _delete_extras(
     for entry in sorted(plan.delete_files, key=lambda e: e.rel_path):
         _check_cancelled(cancel_event)
         raw = api_path(fs_join(dst_root, entry.rel_path))
+        try:
+            ensure_safe_parents(dst_root, entry.rel_path)
+        except RootError as exc:
+            failures.append(f"{entry.rel_path}: {exc}")
+            continue
         try:
             st = os.lstat(raw)
         except FileNotFoundError:
@@ -711,6 +730,11 @@ def _delete_extras(
     for entry in dirs:
         _check_cancelled(cancel_event)
         raw = api_path(fs_join(dst_root, entry.rel_path))
+        try:
+            ensure_safe_parents(dst_root, entry.rel_path)
+        except RootError as exc:
+            failures.append(f"{entry.rel_path}: {exc}")
+            continue
         try:
             st = os.lstat(raw)
         except FileNotFoundError:

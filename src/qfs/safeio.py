@@ -228,6 +228,42 @@ def _validate_windows_handle(fd: int, expected_path: Path) -> None:
         raise PermissionError("file handle refers to a reparse point")
 
 
+def _same_file_identity(
+    expected: os.stat_result, actual: os.stat_result
+) -> bool:
+    if not expected.st_ino or not actual.st_ino:
+        return True
+    return (
+        actual.st_dev == expected.st_dev
+        and actual.st_ino == expected.st_ino
+    )
+
+
+def _validate_opened_fd(
+    fd: int, expected_path: Path, expected: os.stat_result | None
+) -> os.stat_result:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or stat_is_reparse(st):
+        raise PermissionError("not a regular file")
+    if expected is not None and not _same_file_identity(expected, st):
+        raise PermissionError("file identity changed")
+    if os.name == "nt":
+        _validate_windows_handle(fd, expected_path)
+    return st
+
+
+def _long_path(path: Path) -> str:
+    raw = os.fspath(path)
+    if os.name != "nt":
+        return raw
+    absolute = os.path.abspath(raw)
+    if absolute.startswith("\\\\?\\"):
+        return absolute
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute.lstrip("\\")
+    return "\\\\?\\" + absolute
+
+
 def open_regular_readonly(
     path: Path, *, expected: os.stat_result | None = None
 ) -> int:
@@ -244,26 +280,89 @@ def open_regular_readonly(
         flags |= os.O_NOFOLLOW
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
+    fd = os.open(_long_path(raw), flags)
     try:
-        fd = os.open(raw, flags)
-    except OSError:
+        _validate_opened_fd(fd, raw, expected)
+        return fd
+    except BaseException:
+        os.close(fd)
         raise
+
+
+def open_regular_update(
+    path: Path, *, expected: os.stat_result | None = None
+) -> int:
+    """Open an existing regular file read/write without following a symlink."""
+    raw = Path(os.path.abspath(os.fspath(path)))
+    flags = os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(_long_path(raw), flags)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or stat_is_reparse(st):
-            raise PermissionError("not a regular file")
-        if expected is not None:
-            if (
-                expected.st_ino
-                and st.st_ino
-                and (
-                    st.st_dev != expected.st_dev
-                    or st.st_ino != expected.st_ino
+        _validate_opened_fd(fd, raw, expected)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def open_beneath(
+    root: Path,
+    rel_path: str,
+    *,
+    expected: os.stat_result | None = None,
+) -> int:
+    """Open a root-relative regular file and validate its identity.
+
+    On POSIX every relative component is walked with openat/O_DIRECTORY and
+    O_NOFOLLOW, so a parent directory swapped for a symlink is rejected at
+    open time; the final file is checked with fstat against ``expected``.
+    On Windows the opened handle's final path must equal the requested path
+    and must not carry the reparse-point attribute.
+    """
+    parts = rel_path.split("/")
+    if (
+        not rel_path
+        or not parts
+        or any(part in ("", ".", "..") for part in parts)
+        or os.path.isabs(rel_path)
+    ):
+        raise PermissionError("invalid relative path")
+    root_path = Path(os.path.abspath(os.fspath(root)))
+    target = root_path.joinpath(*parts)
+    if (
+        os.name != "nt"
+        and hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+    ):
+        parent_fd = os.open(
+            os.fspath(root_path), os.O_RDONLY | os.O_DIRECTORY
+        )
+        try:
+            for part in parts[:-1]:
+                child_fd = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=parent_fd,
                 )
-            ):
-                raise PermissionError("file identity changed")
-        if os.name == "nt":
-            _validate_windows_handle(fd, raw)
+                os.close(parent_fd)
+                parent_fd = child_fd
+            fd = os.open(
+                parts[-1],
+                os.O_RDONLY | os.O_NOFOLLOW,
+                dir_fd=parent_fd,
+            )
+        finally:
+            os.close(parent_fd)
+    else:
+        flags = os.O_RDONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        fd = os.open(_long_path(target), flags)
+    try:
+        _validate_opened_fd(fd, target, expected)
         return fd
     except BaseException:
         os.close(fd)
