@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,8 @@ from qfs.net.dispatch import (
 from qfs.net.identity import (
     Peer,
     PeerStore,
+    cert_pem_expiry_warning,
+    certificate_expiry_warning,
     client_state_dir,
     ensure_private_dir,
     load_or_create_identity,
@@ -63,6 +66,14 @@ __all__ = [
 ]
 
 DIR_LIST_PAGE_LIMIT = 1000
+_WARNED_EXPIRY: set[str] = set()
+
+
+def _warn_expiry_once(message: str | None) -> None:
+    if not message or message in _WARNED_EXPIRY:
+        return
+    _WARNED_EXPIRY.add(message)
+    print(message, file=sys.stderr, flush=True)
 
 
 class RemoteSession:
@@ -117,6 +128,15 @@ class RemoteSession:
                 tr("远端证书与已配对设备不匹配。"), code="unpaired"
             )
         self.peer: Peer = peer
+        _warn_expiry_once(
+            certificate_expiry_warning(
+                self.identity.certificate,
+                device_id=self.identity.device_id,
+            )
+        )
+        _warn_expiry_once(
+            cert_pem_expiry_warning(peer.cert_pem, device_id=peer.id)
+        )
         self.dispatcher = Dispatcher(self.transport, limits=self.limits)
         if negotiate:
             try:
