@@ -51,8 +51,9 @@ from qfs.errors import CancelledError, PlanError, QfsError, UsageError
 from qfs.exclude import ExcludeRules
 from qfs.fs import ensure_roots_distinct, validate_root
 from qfs.net.client import (
+    DIR_LIST_PAGE_LIMIT,
     RemoteSession,
-    remote_list_dir,
+    remote_list_dir_page,
     remote_roots,
 )
 from qfs.net.identity import Peer, PeerStore, client_state_dir
@@ -1740,6 +1741,7 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
         self._alias = alias
         self._current = initial
         self._entries: list[dict[str, str]] = []
+        self._next_cursor: str | None = None
         self._busy = False
 
     def compose(self) -> ComposeResult:
@@ -1792,61 +1794,36 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
             subpath=subpath,
         )
 
-    def _fetch(self, subpath: str) -> list[dict[str, str]]:
-        with RemoteSession(self._target(subpath)) as session:
-            return remote_list_dir(session, self._target(subpath))
-
-    def _set_error(self, message: str) -> None:
-        self.query_one("#rbrowse-error", Label).update(_safe(message))
-
-    async def _load(self, subpath: str) -> None:
-        if self._busy:
-            return
-        try:
-            clean = validate_subpath(subpath.strip().strip("/"))
-        except UsageError as exc:
-            self._set_error(str(exc))
-            return
-        self._busy = True
-        self._set_error("")
-        box = self.query_one("#rbrowse-box", VerticalScroll)
-        await box.remove_children()
-        await box.mount(Static(tr("正在读取远端目录…")))
-        try:
-            entries = await asyncio.to_thread(self._fetch, clean)
-        except BaseException as exc:
-            message = str(exc) or type(exc).__name__
-            await box.remove_children()
-            await box.mount(
-                Static(
-                    _safe_message(
-                        tr("读取远端目录失败：{error}").format(
-                            error=_safe(message)
-                        )
-                    ),
-                    classes="warning",
-                )
+    def _fetch_page(
+        self, subpath: str, cursor: str | None = None
+    ) -> tuple[list[dict[str, str]], str | None]:
+        target = self._target(subpath)
+        with RemoteSession(target) as session:
+            return remote_list_dir_page(
+                session,
+                target,
+                limit=DIR_LIST_PAGE_LIMIT,
+                cursor=cursor,
             )
-            self._set_error(message)
-            self._busy = False
-            return
-        self._busy = False
-        self._current = clean
-        self._entries = [
+
+    def _fetch(self, subpath: str) -> list[dict[str, str]]:
+        entries, _next_cursor = self._fetch_page(subpath)
+        return entries
+
+    @staticmethod
+    def _clean_entries(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+        return [
             entry
             for entry in entries
             if isinstance(entry, dict)
             and isinstance(entry.get("name"), str)
             and isinstance(entry.get("kind"), str)
         ]
-        self.query_one("#rbrowse-current", Static).update(
-            tr("当前子路径：{path}").format(
-                path=_safe(self._current) or tr("（根目录）")
-            )
-        )
-        field = self.query_one("#rbrowse-path", Input)
-        field.value = self._current
-        await box.remove_children()
+
+    def _set_error(self, message: str) -> None:
+        self.query_one("#rbrowse-error", Label).update(_safe(message))
+
+    async def _render_entries(self, box: VerticalScroll) -> None:
         if not self._entries:
             await box.mount(Static(tr("此目录为空。")))
             return
@@ -1863,6 +1840,90 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
             await box.mount(
                 Button(label, id=f"rb-entry-{index}", classes="rbrowse-entry")
             )
+        if self._next_cursor:
+            await box.mount(
+                Static(
+                    tr(
+                        "已显示 {count} 项，仍有更多目录项；"
+                        "点击“加载更多”继续。"
+                    ).format(count=len(self._entries))
+                )
+            )
+            await box.mount(
+                Button(tr("加载更多"), id="rbrowse-more", classes="rbrowse-entry")
+            )
+
+    async def _load(self, subpath: str) -> None:
+        if self._busy:
+            return
+        try:
+            clean = validate_subpath(subpath.strip().strip("/"))
+        except UsageError as exc:
+            self._set_error(str(exc))
+            return
+        self._busy = True
+        self._set_error("")
+        box = self.query_one("#rbrowse-box", VerticalScroll)
+        await box.remove_children()
+        await box.mount(Static(tr("正在读取远端目录…")))
+        try:
+            entries, next_cursor = await asyncio.to_thread(
+                self._fetch_page, clean
+            )
+        except BaseException as exc:
+            message = str(exc) or type(exc).__name__
+            self._entries = []
+            self._next_cursor = None
+            await box.remove_children()
+            await box.mount(
+                Static(
+                    _safe_message(
+                        tr("读取远端目录失败：{error}").format(
+                            error=_safe(message)
+                        )
+                    ),
+                    classes="warning",
+                )
+            )
+            self._set_error(message)
+            self._busy = False
+            return
+        self._busy = False
+        self._current = clean
+        self._entries = self._clean_entries(entries)
+        self._next_cursor = next_cursor
+        self.query_one("#rbrowse-current", Static).update(
+            tr("当前子路径：{path}").format(
+                path=_safe(self._current) or tr("（根目录）")
+            )
+        )
+        field = self.query_one("#rbrowse-path", Input)
+        field.value = self._current
+        await box.remove_children()
+        await self._render_entries(box)
+
+    async def _load_more(self) -> None:
+        if self._busy or not self._next_cursor:
+            return
+        cursor = self._next_cursor
+        self._busy = True
+        self._set_error("")
+        box = self.query_one("#rbrowse-box", VerticalScroll)
+        try:
+            entries, next_cursor = await asyncio.to_thread(
+                self._fetch_page, self._current, cursor
+            )
+        except BaseException as exc:
+            self._set_error(str(exc) or type(exc).__name__)
+            self._busy = False
+            return
+        self._busy = False
+        self._entries.extend(self._clean_entries(entries))
+        self._next_cursor = (
+            None if next_cursor == cursor else next_cursor
+        )
+        await box.remove_children()
+        await self._render_entries(box)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "rbrowse-path":
@@ -1889,6 +1950,9 @@ class RemoteBrowserScreen(ModalScreen[str | None]):
                 else entry["name"]
             )
             await self._load(child)
+            return
+        if button_id == "rbrowse-more":
+            await self._load_more()
             return
         if button_id == "rbrowse-go":
             await self._load(self.query_one("#rbrowse-path", Input).value)

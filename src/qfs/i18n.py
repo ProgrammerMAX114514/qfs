@@ -422,6 +422,12 @@ def _load_catalog() -> None:
         tw="目標父路徑不是真實目錄：{path}",
         hk="目標父路徑不是真實目錄：{path}",
     )
+    _register(
+        "目标父目录已变化：{path}",
+        en="Destination parent directory has changed: {path}",
+        tw="目標父目錄已變更：{path}",
+        hk="目標父目錄已變更：{path}",
+    )
 
     # ---- hash tables ---------------------------------------------------
     _register(
@@ -2492,6 +2498,11 @@ def _load_catalog() -> None:
     _register("无效的远端子路径：{path}", en="Invalid remote subpath: {path}", tw="無效的遠端子路徑：{path}", hk="無效的遠端子路徑：{path}")
     _register("无效的远端路径：{uri}", en="Invalid remote path: {uri}", tw="無效的遠端路徑：{uri}", hk="無效的遠端路徑：{uri}")
     _register("无法创建状态目录：{error}", en="Failed to create state directory: {error}", tw="無法建立狀態目錄：{error}", hk="無法建立狀態目錄：{error}")
+    _register("无法检查状态目录：{error}", en="Failed to inspect state directory: {error}", tw="無法檢查狀態目錄：{error}", hk="無法檢查狀態目錄：{error}")
+    _register("卷不支持持久 ACL：{path}", en="The volume does not support persistent ACLs: {path}", tw="磁碟區不支援持續 ACL：{path}", hk="磁碟區不支援持續 ACL：{path}")
+    _register("无法设置状态目录私有权限：{error}", en="Failed to restrict state directory permissions: {error}", tw="無法設定狀態目錄私有權限：{error}", hk="無法設定狀態目錄私有權限：{error}")
+    _register("无法设置状态文件私有权限：{error}", en="Failed to restrict state file permissions: {error}", tw="無法設定狀態檔案私有權限：{error}", hk="無法設定狀態檔案私有權限：{error}")
+    _register("状态文件不是真实普通文件：{path}", en="State file is not a real regular file: {path}", tw="狀態檔案不是真實普通檔案：{path}", hk="狀態檔案不是真實普通檔案：{path}")
     _register("无法初始化 TLS 客户端配置：{error}", en="Failed to initialize TLS client configuration: {error}", tw="無法初始化 TLS 用戶端設定：{error}", hk="無法初始化 TLS 用戶端設定：{error}")
     _register("无法初始化 TLS 服务端配置：{error}", en="Failed to initialize TLS server configuration: {error}", tw="無法初始化 TLS 伺服端設定：{error}", hk="無法初始化 TLS 伺服端設定：{error}")
     _register("无法获取远端 TLS 证书。", en="Failed to obtain the remote TLS certificate.", tw="無法取得遠端 TLS 憑證。", hk="無法取得遠端 TLS 憑證。")
@@ -2574,6 +2585,17 @@ def _load_catalog() -> None:
     _register("允许的根目录：", en="Allowed roots:", tw="允許的根目錄：", hk="允許的根目錄：")
     _register("允许的根目录：无", en="Allowed roots: none", tw="允許的根目錄：無", hk="允許的根目錄：無")
     _register("写入审计日志失败：{error}", en="Failed to write audit log: {error}", tw="寫入稽核日誌失敗：{error}", hk="寫入稽核日誌失敗：{error}")
+    _register("无法获取审计日志锁：{error}", en="Cannot acquire audit log lock: {error}", tw="無法取得稽核日誌鎖：{error}", hk="無法取得審計日誌鎖：{error}")
+    _register("审计日志未初始化或缺少密钥。", en="Audit log is not initialized or its key is missing.", tw="稽核日誌未初始化或缺少金鑰。", hk="審計日誌未初始化或缺少密鑰。")
+    _register("审计密钥无效：{path}", en="Invalid audit key: {path}", tw="稽核金鑰無效：{path}", hk="審計密鑰無效：{path}")
+    _register("审计日志头缺失或损坏。", en="Audit log head is missing or corrupt.", tw="稽核日誌頭缺失或損壞。", hk="審計日誌頭缺失或損壞。")
+    _register("审计日志链已损坏：{error}", en="Audit log chain is corrupt: {error}", tw="稽核日誌鏈已損壞：{error}", hk="審計日誌鏈已損壞：{error}")
+    _register("审计日志校验通过：{current} 条当前记录，{rotated} 条上一段记录。", en="Audit log verification passed: {current} current records, {rotated} rotated records.", tw="稽核日誌校驗通過：{current} 條目前記錄，{rotated} 條上一段記錄。", hk="審計日誌校驗通過：{current} 筆目前記錄，{rotated} 筆上一段記錄。")
+    _register("已恢复审计日志尾部：截断 {bytes} 字节。", en="Recovered audit log tail: truncated {bytes} bytes.", tw="已復原稽核日誌尾端：截斷 {bytes} 位元組。", hk="已復原審計日誌尾端：截斷 {bytes} 位元組。")
+    _register("校验代理审计日志", en="Verify the agent audit log", tw="校驗代理稽核日誌", hk="校驗代理審計日誌")
+    _register("校验审计日志的 HMAC 链与签名头。", en="Verify the audit log HMAC chain and signed head.", tw="校驗稽核日誌的 HMAC 鏈與簽章頭。", hk="校驗審計日誌的 HMAC 鏈與簽章頭。")
+    _register("校验审计日志", en="Verify audit log", tw="校驗稽核日誌", hk="校驗審計日誌")
+    _register("校验 audit.jsonl 与 audit.jsonl.1 的哈希链、签名头和轮转段。", en="Verify the hash chain, signed head, and rotated segment of audit.jsonl and audit.jsonl.1.", tw="校驗 audit.jsonl 與 audit.jsonl.1 的雜湊鏈、簽章頭與輪轉段。", hk="校驗 audit.jsonl 與 audit.jsonl.1 的雜湊鏈、簽章頭與輪轉段。")
     _register("列出允许根目录", en="List allowed roots", tw="列出允許根目錄", hk="列出允許根目錄")
     _register("列出受信任的客户端", en="List trusted clients", tw="列出受信任的用戶端", hk="列出受信任的用戶端")
     _register("列出已配对的客户端设备指纹与配对时间。", en="List paired client device fingerprints and pairing times.", tw="列出已配對的用戶端裝置指紋與配對時間。", hk="列出已配對的用戶端裝置指紋與配對時間。")
@@ -2750,6 +2772,8 @@ def _load_catalog() -> None:
     _register("正在读取远端目录…", en="Reading remote folder…", tw="正在讀取遠端目錄…", hk="正在讀取遠端目錄…")
     _register("读取远端目录失败：{error}", en="Failed to read remote folder: {error}", tw="讀取遠端目錄失敗：{error}", hk="讀取遠端目錄失敗：{error}")
     _register("此目录为空。", en="This folder is empty.", tw="此目錄為空。", hk="此目錄為空。")
+    _register("加载更多", en="Load more", tw="載入更多", hk="載入更多")
+    _register("已显示 {count} 项，仍有更多目录项；点击“加载更多”继续。", en="Showing {count} entries; more items are available. Choose Load more to continue.", tw="已顯示 {count} 項，仍有更多目錄項；點擊「載入更多」繼續。", hk="已顯示 {count} 項，仍有更多目錄項；點擊「載入更多」繼續。")
     _register("目录", en="Folder", tw="目錄", hk="目錄")
     _register("文件", en="File", tw="檔案", hk="檔案")
     _register("特殊项", en="Special", tw="特殊項目", hk="特殊項目")

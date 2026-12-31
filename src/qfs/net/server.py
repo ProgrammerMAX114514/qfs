@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import os
 import socket
 import ssl
@@ -41,7 +42,12 @@ from qfs.errors import (
     UsageError,
 )
 from qfs.exclude import ExcludeRules
-from qfs.fs import _stat_is_reparse, api_path, locked_roots
+from qfs.fs import (
+    _stat_is_reparse,
+    api_path,
+    locked_roots,
+    validate_rel_path,
+)
 from qfs.hashing import hash_root
 from qfs.i18n import tr
 from qfs.models import Role
@@ -68,13 +74,24 @@ from qfs.net.transport import (
     accept_server_tls,
     create_server_ssl_context,
 )
+from qfs.net.uri import validate_alias
 from qfs.pathprofiles import MAX_REL_PATH_BYTES
-from qfs.portable import encode_snapshot, from_hash_snapshot
+from qfs.portable import (
+    DEFAULT_MAX_ENTRIES,
+    encode_snapshot,
+    from_hash_snapshot,
+)
 from qfs.tables import load_snapshot, table_exists
 
 HEARTBEAT_FEATURE = "heartbeat_v1"
 CLIENT_HEARTBEAT_FEATURE = "client_heartbeat_v1"
 SUPPORTED_FEATURES = (HEARTBEAT_FEATURE, CLIENT_HEARTBEAT_FEATURE)
+DIR_LIST_HARD_LIMIT = 10_000
+DIR_LIST_PAGE_LIMIT = 1_000
+DIR_LIST_CURSOR_MAX = 4096
+RULES_MAX_COUNT = 512
+RULES_MAX_PATTERN_CHARS = 1024
+RULES_MAX_TOTAL_BYTES = 65_536
 
 
 def _is_heartbeat_message(message: Message) -> bool:
@@ -123,25 +140,58 @@ def _optional_str(
     return _require_str(params, key, max_len=max_len)
 
 
+def _invalid_request() -> RemoteError:
+    return RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+
+
+def _audit_target(params: dict[str, Any]) -> tuple[str | None, str]:
+    raw_alias = params.get("alias")
+    alias: str | None = None
+    if isinstance(raw_alias, str):
+        try:
+            alias = validate_alias(raw_alias)
+        except UsageError:
+            alias = None
+    raw_subpath = params.get("subpath")
+    subpath = ""
+    if isinstance(raw_subpath, str) and raw_subpath:
+        try:
+            validate_rel_path(raw_subpath)
+        except RootError:
+            subpath = ""
+        else:
+            subpath = raw_subpath
+    return alias, subpath
+
+
 def _validate_hash_params(params: dict[str, Any]) -> dict[str, Any]:
     alias = _require_str(params, "alias", max_len=128)
     subpath = _optional_str(params, "subpath", max_len=MAX_REL_PATH_BYTES)
     role_text = _require_str(params, "role", max_len=8)
     if role_text not in ("src", "dst"):
-        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+        raise _invalid_request()
     raw_rules = params.get("rules", [])
     if not isinstance(raw_rules, list) or not all(
         isinstance(item, str) for item in raw_rules
     ):
-        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+        raise _invalid_request()
+    if len(raw_rules) > RULES_MAX_COUNT:
+        raise _invalid_request()
+    total_bytes = 0
+    for pattern in raw_rules:
+        if len(pattern) > RULES_MAX_PATTERN_CHARS:
+            raise _invalid_request()
+        total_bytes += len(pattern.encode("utf-8"))
+        if total_bytes > RULES_MAX_TOTAL_BYTES:
+            raise _invalid_request()
     rehash = params.get("rehash", False)
     if not isinstance(rehash, bool):
-        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+        raise _invalid_request()
     jobs = params.get("jobs")
     if jobs is not None and (
         not isinstance(jobs, int) or isinstance(jobs, bool) or jobs < 1
     ):
-        raise RemoteError(tr("远端请求格式无效。"), code="invalid_request")
+        raise _invalid_request()
     return {
         "alias": alias,
         "subpath": subpath,
@@ -150,6 +200,77 @@ def _validate_hash_params(params: dict[str, Any]) -> dict[str, Any]:
         "rehash": rehash,
         "jobs": jobs,
     }
+
+
+def _iter_dir_entries(directory: Path):
+    with os.scandir(api_path(directory)) as iterator:
+        for child in iterator:
+            if child.name == ".qfs":
+                continue
+            try:
+                st = child.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if _stat_is_reparse(st):
+                kind = "special"
+            elif stat.S_ISDIR(st.st_mode):
+                kind = "dir"
+            elif stat.S_ISREG(st.st_mode):
+                kind = "file"
+            else:
+                kind = "special"
+            yield child.name, kind
+
+
+def _scan_dir_page(
+    directory: Path,
+    *,
+    limit: int,
+    cursor: str | None = None,
+) -> tuple[list[dict[str, str]], str | None, bool]:
+    def candidates():
+        for name, kind in _iter_dir_entries(directory):
+            if cursor is not None and name <= cursor:
+                continue
+            yield name, kind
+
+    selected = heapq.nsmallest(
+        limit + 1, candidates(), key=lambda item: item[0]
+    )
+    has_more = len(selected) > limit
+    page = [
+        {"name": name, "kind": kind} for name, kind in selected[:limit]
+    ]
+    next_cursor = page[-1]["name"] if has_more and page else None
+    return page, next_cursor, has_more
+
+
+def _validate_dir_params(
+    params: dict[str, Any],
+) -> tuple[int, str | None]:
+    raw_limit = params.get("limit")
+    raw_cursor = params.get("cursor")
+    paginated = raw_limit is not None or raw_cursor is not None
+    if raw_limit is None:
+        limit = DIR_LIST_PAGE_LIMIT if paginated else DIR_LIST_HARD_LIMIT
+    else:
+        if (
+            not isinstance(raw_limit, int)
+            or isinstance(raw_limit, bool)
+            or raw_limit < 1
+            or raw_limit > DIR_LIST_HARD_LIMIT
+        ):
+            raise _invalid_request()
+        limit = raw_limit
+    cursor: str | None = None
+    if raw_cursor is not None:
+        if (
+            not isinstance(raw_cursor, str)
+            or len(raw_cursor) > DIR_LIST_CURSOR_MAX
+        ):
+            raise _invalid_request()
+        cursor = raw_cursor or None
+    return limit, cursor
 
 
 class _HashRpcProgress:
@@ -678,16 +799,7 @@ class AgentServer:
                     return
                 continue
             if op == "exec_begin":
-                alias_hint = (
-                    params.get("alias")
-                    if isinstance(params.get("alias"), str)
-                    else None
-                )
-                subpath_hint = (
-                    params.get("subpath")
-                    if isinstance(params.get("subpath"), str)
-                    else ""
-                )
+                alias_hint, subpath_hint = _audit_target(params)
                 try:
                     busy = (
                         self._registry.busy(record)
@@ -765,12 +877,7 @@ class AgentServer:
                     transport, message.stream_id, "invalid_request"
                 )
                 continue
-            alias = params.get("alias") if isinstance(params.get("alias"), str) else None
-            subpath = (
-                params.get("subpath")
-                if isinstance(params.get("subpath"), str)
-                else ""
-            )
+            alias, subpath = _audit_target(params)
             try:
                 busy = (
                     self._registry.busy(record)
@@ -931,32 +1038,27 @@ class AgentServer:
             subpath = _optional_str(
                 params, "subpath", max_len=MAX_REL_PATH_BYTES
             )
+            limit, cursor = _validate_dir_params(params)
             _require_mode(self.config, alias, RootMode.RO)
             resolved = resolve_target(self.config, alias, subpath)
-            entries: list[dict[str, str]] = []
             try:
-                with os.scandir(api_path(resolved.target_dir)) as iterator:
-                    for child in sorted(iterator, key=lambda item: item.name):
-                        if child.name == ".qfs":
-                            continue
-                        try:
-                            st = child.stat(follow_symlinks=False)
-                        except OSError:
-                            continue
-                        if _stat_is_reparse(st):
-                            kind = "special"
-                        elif stat.S_ISDIR(st.st_mode):
-                            kind = "dir"
-                        elif stat.S_ISREG(st.st_mode):
-                            kind = "file"
-                        else:
-                            kind = "special"
-                        entries.append({"name": child.name, "kind": kind})
+                entries, next_cursor, truncated = _scan_dir_page(
+                    resolved.target_dir,
+                    limit=limit,
+                    cursor=cursor,
+                )
             except OSError as exc:
                 raise RemoteError(
                     tr("无法读取远端目录。"), code="invalid_target"
                 ) from exc
-            return {"entries": entries}, b""
+            return (
+                {
+                    "entries": entries,
+                    "next_cursor": next_cursor,
+                    "truncated": truncated,
+                },
+                b"",
+            )
         if op == "hash":
             values = _validate_hash_params(params)
             alias = values["alias"]
@@ -1039,8 +1141,19 @@ class AgentServer:
                     code="lock_busy",
                     args={"root": alias},
                 ) from exc
-            portable = from_hash_snapshot(snapshot)
-            wire = encode_snapshot(portable, compress=True)
+            try:
+                if len(snapshot.entries) > DEFAULT_MAX_ENTRIES:
+                    raise RemoteError(
+                        tr("可移植快照超出大小限制。"),
+                        code="snapshot_too_large",
+                    )
+                portable = from_hash_snapshot(snapshot)
+                wire = encode_snapshot(portable, compress=True)
+            except PortableError as exc:
+                raise RemoteError(
+                    tr("可移植快照超出大小限制。"),
+                    code="snapshot_too_large",
+                ) from exc
             return (
                 {
                     "role": role.value,

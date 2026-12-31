@@ -11,6 +11,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Capability negotiation and heartbeat frames between clients and agents, with per-source pairing attempt budgets, per-source malformed-request token buckets, and a `rate_limited` pairing error.
 - Configurable network limits via `QFS_NET_LIMITS` (connection caps, TLS handshake timeout, session and execution idle timeouts, RPC and long-operation deadlines, heartbeat interval, send-stall timeout, and legacy-agent timeouts).
 - Cross-process trust snapshots: revoked clients are disconnected from active sessions and rejected at execution checkpoints, and unreadable or corrupt trust state fails closed.
+- `qfs agent audit verify` verifies the agent audit chain (recovering only a trailing partial line under the lock) and reports current/rotated record counts or a tamper/corruption error.
+- Remote directory listings support stable cursor pagination (`limit`/`cursor`, 1–10,000 entries) with `next_cursor` and `truncated`; the wizard remote browser loads additional pages on demand.
+- Oversized table snapshot responses return the new `snapshot_too_large` remote error instead of a generic table error.
 
 ### Changed
 
@@ -18,6 +21,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - The network protocol caps incomplete stream reassembly per stream and in total; pairing channels use tighter frame and message limits.
 - Execution cleanup and file replacement check cooperative cancellation checkpoints so aborted or disconnected runs release root locks without partial deletions.
 - Relative path validation is unified across local scans, snapshots, tables, planning, URI parsing, and agent execution: C0/C1/DEL control characters, absolute paths, empty or `.`/`..` segments, any `.qfs` segment (any case; the root `.qfs` is ignored and nested reserved segments are skipped with a warning during scans, while snapshots, tables, plans, and URIs reject them), and paths over 32,768 UTF-8 bytes are rejected on every platform, while Windows-only rules (invalid characters, trailing spaces/dots, reserved device names) apply to the Windows profile and strict URI subpaths. Remote URI subpaths remain strict on every platform, while an agent validates resolved subpaths against its local filesystem profile; POSIX names remain valid for local `posix` tables and snapshots but are rejected for Windows targets and remote URIs.
+- Private state is fail-closed: on Windows, state and identity directories reject reparse points in the target or any existing ancestor, volumes without persistent ACL support are rejected, `icacls` failures raise errors, and private files are read through validated handles; POSIX keeps final-component `O_NOFOLLOW` checks and allows system parent symlinks such as `/tmp`.
+- File reads and writes verify identity at open: hashing, local transfers, and remote uploads read from validated descriptors (POSIX `openat`/`O_NOFOLLOW`, Windows handle final-path and attribute checks), sink commits revalidate parent chains and parent identity, and directory creation, quarantine moves, and deletions recheck parent chains first.
+- The agent audit log is an HMAC-SHA256 hash chain with a signed head, private key file, cross-process lock, full-write loops, verified rotation and legacy anchors, and locked trailing-line recovery; `exec_begin` is recorded before cleanup and a pre-finalization `exec_finish` precedes table updates, deletions, quarantine purge, and record removal, with failures preserving state.
+- Remote listings, snapshots, and rules are bounded: directory listings use a bounded heap scan with cursor pagination (10,000 entries for legacy full-list clients), oversized table snapshots are rejected before export, and rules allow at most 512 patterns of 1,024 characters and 65,536 UTF-8 bytes in total; audit records validate the target alias and subpath before writing.
 
 ### Fixed
 

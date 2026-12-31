@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from qfs import safeio
 from qfs.i18n import Language, current_language, set_language
 from tests.session_support import (
     SessionDirError,
@@ -28,6 +29,38 @@ from tests.session_support import (
 
 _TEST_ROOT_KEY = pytest.StashKey[Path]()
 _SESSION_KEY = pytest.StashKey[object]()
+
+
+class _TestPermissionBackend:
+    """In-process stub used only when the test volume lacks persistent ACLs."""
+
+    def volume_supports_acls(self, path: Path) -> bool:
+        return True
+
+    def restrict(self, path: Path, *, directory: bool) -> None:
+        return None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_volume_permission_backend(pytestconfig: pytest.Config):
+    """Stub the Windows permission backend only for non-ACL test volumes."""
+    if os.name != "nt":
+        yield
+        return
+    try:
+        root = pytestconfig.stash[_TEST_ROOT_KEY]
+    except KeyError:
+        yield
+        return
+    if safeio.windows_volume_supports_acls(root):
+        yield
+        return
+    previous = safeio.get_permission_backend()
+    safeio.set_permission_backend(_TestPermissionBackend())
+    try:
+        yield
+    finally:
+        safeio.set_permission_backend(previous)
 
 
 @pytest.hookimpl(tryfirst=True)

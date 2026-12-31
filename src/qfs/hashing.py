@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import blake3
 
+from qfs import safeio
 from qfs.concurrency import run_jobs, worker_limits
 from qfs.errors import CancelledError, ScanError, TableError
 from qfs.exclude import ExcludeRules
@@ -68,36 +69,18 @@ def _stat_signature(st: os.stat_result) -> tuple[int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _stream_digest(
-    path: Path,
+def _digest_fd(
+    fd: int,
     cancel_event: threading.Event | None = None,
 ) -> bytes:
     hasher = blake3.blake3()
-    with open(api_path(path), "rb", buffering=0) as handle:
-        while True:
-            _raise_if_cancelled(cancel_event)
-            chunk = handle.read(_READ_CHUNK)
-            if not chunk:
-                break
-            hasher.update(chunk)
+    while True:
+        _raise_if_cancelled(cancel_event)
+        chunk = os.read(fd, _READ_CHUNK)
+        if not chunk:
+            break
+        hasher.update(chunk)
     return hasher.digest()
-
-
-def _compute_digest(
-    path: Path,
-    size: int,
-    threads: int,
-    cancel_event: threading.Event | None = None,
-) -> bytes:
-    if threads > 1 and size >= _MMAP_THRESHOLD and cancel_event is None:
-        try:
-            hasher = blake3.blake3(max_threads=threads)
-            hasher.update_mmap(api_path(path))
-            return hasher.digest()
-        except Exception:
-            # Mapping can fail on network filesystems or changing files.
-            pass
-    return _stream_digest(path, cancel_event)
 
 
 def hash_file_stable(
@@ -105,11 +88,19 @@ def hash_file_stable(
     *,
     threads: int = 1,
     cancel_event: threading.Event | None = None,
+    root: Path | None = None,
+    rel_path: str | None = None,
 ) -> tuple[bytes, os.stat_result]:
-    """Hash a regular file, retrying if its identity or metadata changes."""
+    """Hash a regular file, retrying if its identity or metadata changes.
+
+    The file is opened through safeio (POSIX openat/O_NOFOLLOW, Windows handle
+    validation) and hashed from that descriptor, so a concurrent swap to a
+    symlink/reparse point is rejected before any bytes from outside are read.
+    """
+    _ = threads
     raw = api_path(path)
     last_problem = tr("文件在读取期间持续变化")
-    for _ in range(3):
+    for _attempt in range(3):
         _raise_if_cancelled(cancel_event)
         try:
             before = os.lstat(raw)
@@ -120,9 +111,21 @@ def hash_file_stable(
         if _stat_is_reparse(before) or not stat.S_ISREG(before.st_mode):
             raise ScanError(tr("路径不再是普通文件"))
         try:
-            digest = _compute_digest(
-                path, before.st_size, threads, cancel_event
-            )
+            if root is not None and rel_path is not None:
+                fd = safeio.open_beneath(
+                    root, rel_path, expected=before
+                )
+            else:
+                fd = safeio.open_regular_readonly(path, expected=before)
+        except OSError as exc:
+            last_problem = tr("读取失败：{exc}").format(exc=exc)
+            continue
+        try:
+            try:
+                digest = _digest_fd(fd, cancel_event)
+                opened = os.fstat(fd)
+            finally:
+                os.close(fd)
             after = os.lstat(raw)
         except CancelledError:
             raise
@@ -133,7 +136,11 @@ def hash_file_stable(
             last_problem = tr("哈希计算失败：{exc}").format(exc=exc)
             continue
         _raise_if_cancelled(cancel_event)
-        if _stat_signature(before) == _stat_signature(after):
+        before_sig = _stat_signature(before)
+        if (
+            before_sig == _stat_signature(after)
+            and before_sig == _stat_signature(opened)
+        ):
             return digest, after
         last_problem = tr("文件在计算期间发生变化")
     raise ScanError(last_problem)
@@ -225,6 +232,8 @@ def hash_root(
                 root.joinpath(*task.entry.rel_path.split("/")),
                 threads=task.threads,
                 cancel_event=cancel_event,
+                root=root,
+                rel_path=task.entry.rel_path,
             )
             _raise_if_cancelled(cancel_event)
             if progress is not None:

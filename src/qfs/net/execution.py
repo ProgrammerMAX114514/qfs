@@ -356,6 +356,20 @@ class AgentExecution:
                     args={"size": _human_size(needed)},
                 )
 
+            try:
+                server.audit.write(
+                    operation="exec_begin",
+                    result="started",
+                    device=client_id,
+                    alias=alias,
+                    subpath=subpath,
+                    plan_digest=fingerprint,
+                )
+            except OSError as exc:
+                raise RemoteError(
+                    tr("无法写入审计日志，已拒绝执行。"), code="audit_failed"
+                ) from exc
+
             if not use_existing:
                 clear_unfinished_records(resolved.target_dir)
             exec_id = uuid.uuid4().hex[:16]
@@ -407,19 +421,6 @@ class AgentExecution:
         cleanup_orphan_partials(
             self.root, active_keys, cancel_event=self.cancel_event
         )
-        try:
-            self.server.audit.write(
-                operation="exec_begin",
-                result="started",
-                device=self.client_id,
-                alias=self.alias,
-                subpath=self.subpath,
-                plan_digest=self.fingerprint,
-            )
-        except OSError as exc:
-            raise RemoteError(
-                tr("无法写入审计日志，已拒绝执行。"), code="audit_failed"
-            ) from exc
 
         if self.obstacles:
             if self.options.no_quarantine:
@@ -676,6 +677,28 @@ class AgentExecution:
             except Exception:
                 pass
         self._active.clear()
+        audit_ok = True
+        try:
+            self.server.audit.write(
+                operation="exec_finish",
+                result="started",
+                device=self.client_id,
+                alias=self.alias,
+                subpath=self.subpath,
+                bytes_transferred=self.bytes_received,
+                plan_digest=self.fingerprint,
+                quarantine_id=self.quarantine_id,
+            )
+        except OSError:
+            audit_ok = False
+            self.failures.append({"code": "audit_failed"})
+        if not audit_ok:
+            self._set_failure_status(
+                "failed" if status == "completed" else "interrupted"
+            )
+            summary = self._summary_dict()
+            summary["exit_code"] = 1
+            return summary
         table_error = False
         try:
             if self.upserts or self.quarantine_remove_keys:

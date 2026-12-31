@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from qfs import safeio
 from qfs.errors import (
     CancelledError,
     RootError,
@@ -157,16 +158,26 @@ def _transfer_once(
     try:
         if remaining > 0:
             try:
-                src_handle = open(api_path(src_path), "rb", buffering=0)
+                src_fd = safeio.open_beneath(
+                    src_root, entry.rel_path, expected=src_st
+                )
             except OSError as exc:
-                raise TransferError(
-                    tr("无法打开源文件：{exc}").format(exc=exc)
+                raise SourceChangedError(
+                    tr("源路径不再是普通文件：{path}").format(
+                        path=entry.rel_path
+                    )
                 ) from exc
             try:
-                src_handle.seek(committed)
+                if os.fstat(src_fd).st_size != entry.size:
+                    raise SourceChangedError(
+                        tr("源文件大小已变化：{path}").format(
+                            path=entry.rel_path
+                        )
+                    )
+                os.lseek(src_fd, committed, os.SEEK_SET)
                 while remaining > 0:
                     _checkpoint(control, cancel_event)
-                    chunk = src_handle.read(min(COPY_CHUNK, remaining))
+                    chunk = os.read(src_fd, min(COPY_CHUNK, remaining))
                     if not chunk:
                         raise SourceChangedError(
                             tr("源文件在读取时缩短：{path}").format(
@@ -181,7 +192,7 @@ def _transfer_once(
                     _set_progress(control, token, committed, len(chunk))
                     sink.maybe_checkpoint()
             finally:
-                src_handle.close()
+                os.close(src_fd)
         _checkpoint(control, cancel_event)
         try:
             return sink.finish()
