@@ -25,6 +25,7 @@ import time
 from qfs.agent_config import AgentConfigStore, effective_config
 from qfs.errors import UsageError
 from qfs.i18n import tr
+from qfs.net.audit import AuditError, AuditLog
 from qfs.net.identity import (
     PeerStore,
     TrustedClients,
@@ -225,6 +226,34 @@ def run_agent_command(args: argparse.Namespace, console: Console) -> int:
                     device=sanitize_terminal_text(removed.device_id[:16])
                 )
             )
+            return 0
+    if command == "audit":
+        sub = getattr(args, "agent_audit_command", None)
+        if sub == "verify":
+            try:
+                result = AuditLog.verify_existing(store.state_dir)
+            except AuditError as exc:
+                console.error(
+                    tr("错误：{message}").format(
+                        message=sanitize_terminal_text(str(exc))
+                    )
+                )
+                return 2
+            console.message(
+                tr(
+                    "审计日志校验通过：{current} 条当前记录，"
+                    "{rotated} 条上一段记录。"
+                ).format(
+                    current=result.current_records,
+                    rotated=result.rotated_records,
+                )
+            )
+            if result.recovered_bytes:
+                console.message(
+                    tr("已恢复审计日志尾部：截断 {bytes} 字节。").format(
+                        bytes=result.recovered_bytes
+                    )
+                )
             return 0
     raise UsageError(
         tr("未知命令：{command}").format(command=str(command))

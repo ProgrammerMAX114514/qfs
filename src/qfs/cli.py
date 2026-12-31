@@ -504,6 +504,23 @@ def build_parser(
     agent_peer_revoke.add_argument(
         "selector", metavar="ID", help=tr("客户端设备指纹或唯一前缀")
     )
+    agent_audit = add_nested(
+        agent_sub,
+        "audit",
+        help_text=tr("校验代理审计日志"),
+        description=tr("校验审计日志的 HMAC 链与签名头。"),
+    )
+    agent_audit_sub = agent_audit.add_subparsers(
+        dest="agent_audit_command", required=True, metavar=tr("子命令")
+    )
+    add_nested(
+        agent_audit_sub,
+        "verify",
+        help_text=tr("校验审计日志"),
+        description=tr(
+            "校验 audit.jsonl 与 audit.jsonl.1 的哈希链、签名头和轮转段。"
+        ),
+    )
 
     pair_cmd = add_subparser(
         "pair",
