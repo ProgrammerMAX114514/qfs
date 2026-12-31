@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -328,7 +329,7 @@ def validate_device_certificate(
         raise RemoteError(tr("设备证书不在有效期内。"))
     try:
         cert.verify_directly_issued_by(cert)
-    except Exception as exc:
+    except (InvalidSignature, ValueError, TypeError) as exc:
         raise RemoteError(tr("设备证书自签名校验失败。")) from exc
 
 

@@ -470,7 +470,15 @@ class RemoteExecution:
                                 )
                             except (RemoteError, CancelledError):
                                 raise
-                            except Exception as exc:
+                            except (OSError, ValueError, TypeError) as exc:
+                                log_event(
+                                    "warning",
+                                    "net.execution_client",
+                                    "file.send_failed",
+                                    rel_path=entry.rel_path,
+                                    stream_id=channel.stream_id,
+                                    exc=exc,
+                                )
                                 raise TransferError(
                                     tr("向远端发送数据失败：{error}").format(
                                         error=exc
@@ -558,8 +566,15 @@ class RemoteExecution:
                                 payload=b"",
                             )
                         )
-                    except Exception:
-                        pass
+                    except (RemoteError, OSError) as exc:
+                        log_event(
+                            "debug",
+                            "net.execution_client",
+                            "file.cancel_send_failed",
+                            rel_path=entry.rel_path,
+                            stream_id=channel.stream_id,
+                            exc=exc,
+                        )
                 self._drop_channel(channel.stream_id)
         if control is not None and token is not None:
             control.clear_retry(token)

@@ -455,8 +455,13 @@ class AgentExecution:
             if not locals().get("execution", None):
                 try:
                     lock_context.__exit__(None, None, None)
-                except Exception:
-                    pass
+                except (OSError, QfsError, RuntimeError) as lock_exc:
+                    log_event(
+                        "debug",
+                        "net.execution",
+                        "lock.release_failed",
+                        exc=lock_exc,
+                    )
             raise
 
     def _prepare(self) -> None:
@@ -658,7 +663,17 @@ class AgentExecution:
                     )
         except RemoteError:
             raise
-        except Exception:
+        except Exception as exc:
+            log_event(
+                "warning",
+                "net.execution",
+                "file.write_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                stream_id=stream_id,
+                rel_path=entry.rel_path,
+                exc=exc,
+            )
             self._fail_stream(state, "write_failed")
 
     def _fail_stream(self, state: _Upload, code: str) -> None:
@@ -675,7 +690,7 @@ class AgentExecution:
         )
         try:
             state.sink.abort()
-        except Exception as exc:
+        except (OSError, QfsError) as exc:
             log_event(
                 "debug",
                 "net.execution",
@@ -715,7 +730,7 @@ class AgentExecution:
             raise RemoteError(
                 tr("远端校验 BLAKE3 摘要不一致。"), code="digest_mismatch"
             ) from exc
-        except Exception as exc:
+        except (OSError, QfsError) as exc:
             log_event(
                 "warning",
                 "net.execution",
@@ -762,8 +777,16 @@ class AgentExecution:
             )
             try:
                 state.sink.abort()
-            except Exception:
-                pass
+            except (OSError, QfsError) as exc:
+                log_event(
+                    "debug",
+                    "net.execution",
+                    "file.abort_failed",
+                    exec_id=self.exec_id,
+                    client_id=self.client_id,
+                    stream_id=stream_id,
+                    exc=exc,
+                )
 
     # ---- finalization ---------------------------------------------------
 
@@ -777,8 +800,16 @@ class AgentExecution:
         for state in list(self._active.values()):
             try:
                 state.sink.abort()
-            except Exception:
-                pass
+            except (OSError, QfsError) as exc:
+                log_event(
+                    "debug",
+                    "net.execution",
+                    "file.abort_failed",
+                    exec_id=self.exec_id,
+                    client_id=self.client_id,
+                    stream_id=state.stream_id,
+                    exc=exc,
+                )
         self._active.clear()
         audit_ok = True
         try:
@@ -969,8 +1000,15 @@ class AgentExecution:
         try:
             if not self._finished:
                 self._record_result("interrupted")
-        except Exception:
-            pass
+        except (QfsError, OSError) as exc:
+            log_event(
+                "debug",
+                "net.execution",
+                "exec.abort_silent_failed",
+                exec_id=self.exec_id,
+                client_id=self.client_id,
+                exc=exc,
+            )
 
     def close(self) -> None:
         if self._closed:
@@ -980,15 +1018,27 @@ class AgentExecution:
             self.abort_silent()
         try:
             self.record.close()
-        except Exception:
-            pass
+        except (QfsError, OSError) as exc:
+            log_event(
+                "debug",
+                "net.execution",
+                "record.close_failed",
+                exec_id=self.exec_id,
+                exc=exc,
+            )
         context = self.lock_context
         self.lock_context = None
         if context is not None:
             try:
                 context.__exit__(None, None, None)
-            except Exception:
-                pass
+            except (QfsError, OSError, RuntimeError) as exc:
+                log_event(
+                    "debug",
+                    "net.execution",
+                    "lock.release_failed",
+                    exec_id=self.exec_id,
+                    exc=exc,
+                )
 
     def safe_state(self) -> dict[str, Any]:
         return {

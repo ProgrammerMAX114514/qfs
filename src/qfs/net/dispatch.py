@@ -299,8 +299,13 @@ class Dispatcher:
         for handler in handlers:
             try:
                 handler.set_error(fatal)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_event(
+                    "debug",
+                    "net.client",
+                    "stream.error_delivery_failed",
+                    exc=exc,
+                )
 
     def close(self) -> None:
         self.fail(RemoteError(tr("远端连接已关闭。")))
@@ -405,11 +410,11 @@ class Dispatcher:
                     on_activity=self._touch_activity
                 )
                 self._dispatch(message)
-        except BaseException as exc:
+        except Exception as exc:
             if self._stop.is_set():
                 return
             if isinstance(exc, RemoteError):
-                error: BaseException = exc
+                error: RemoteError = exc
             else:
                 error = RemoteError(
                     tr("远端连接处理失败：{error}").format(error=exc)
@@ -601,8 +606,13 @@ class Dispatcher:
                     ):
                         try:
                             progress(control_header)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            log_event(
+                                "warning",
+                                "net.client",
+                                "progress.callback_failed",
+                                exc=exc,
+                            )
                 continue
             if message.ftype is FrameType.ERROR:
                 try:

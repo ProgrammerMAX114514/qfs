@@ -36,6 +36,7 @@ from qfs.errors import (
 )
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.fs import (
     _stat_is_reparse,
     api_path,
@@ -138,7 +139,14 @@ def hash_file_stable(
         except OSError as exc:
             last_problem = tr("读取失败：{exc}").format(exc=exc)
             continue
-        except Exception as exc:
+        except (ValueError, RuntimeError) as exc:
+            log_event(
+                "warning",
+                "qfs.hashing",
+                "hash_failed",
+                path=path,
+                exc=exc,
+            )
             last_problem = tr("哈希计算失败：{exc}").format(exc=exc)
             continue
         _raise_if_cancelled(cancel_event)

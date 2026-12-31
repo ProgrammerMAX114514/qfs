@@ -450,8 +450,13 @@ def prepare_remote_sync(
                 if handler is not None:
                     try:
                         handler(header)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_event(
+                            "warning",
+                            "remote_sync",
+                            "progress.callback_failed",
+                            exc=exc,
+                        )
 
             def run_remote_hash() -> None:
                 nonlocal remote_header, remote_error
@@ -465,7 +470,7 @@ def prepare_remote_sync(
                         jobs=options.jobs,
                         progress=on_remote_progress,
                     )
-                except BaseException as exc:
+                except Exception as exc:
                     remote_error = exc
                     cancel_bridge.set()
                 finally:
@@ -478,7 +483,7 @@ def prepare_remote_sync(
             )
             remote_thread.start()
             src_build: Any = None
-            local_error: BaseException | None = None
+            local_error: Exception | None = None
             try:
                 src_build = hash_root(
                     src,
@@ -489,15 +494,20 @@ def prepare_remote_sync(
                     progress=src_progress,
                     cancel_event=cancel_bridge,  # type: ignore[arg-type]
                 )
-            except BaseException as exc:
+            except Exception as exc:
                 local_error = exc
 
             if local_error is not None:
                 if not remote_done.is_set():
                     try:
                         session.close()
-                    except Exception:
-                        pass
+                    except Exception as close_exc:
+                        log_event(
+                            "debug",
+                            "remote_sync",
+                            "session.close_failed",
+                            exc=close_exc,
+                        )
                     remote_thread.join(timeout=5.0)
                 if isinstance(local_error, CancelledError):
                     externally_cancelled = (
@@ -537,8 +547,13 @@ def prepare_remote_sync(
                 if cancel_event is not None and cancel_event.is_set():
                     try:
                         session.close()
-                    except Exception:
-                        pass
+                    except Exception as close_exc:
+                        log_event(
+                            "debug",
+                            "remote_sync",
+                            "session.close_failed",
+                            exc=close_exc,
+                        )
                     remote_thread.join(timeout=5.0)
                     raise CancelledError(tr("已取消。"))
             if cancel_event is not None and cancel_event.is_set():

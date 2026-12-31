@@ -303,8 +303,15 @@ class _HashRpcProgress:
                 self._stream_id,
                 pack_envelope(payload),
             )
-        except Exception:
+        except (RemoteError, OSError) as exc:
             # The peer is likely gone; stop hashing so the root lock is freed.
+            log_event(
+                "warning",
+                "net.server",
+                "hash.progress_send_failed",
+                stream_id=self._stream_id,
+                exc=exc,
+            )
             self.cancel_event.set()
 
     def _payload_locked(self, phase: str) -> dict[str, Any]:
