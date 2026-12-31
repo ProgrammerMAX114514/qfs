@@ -755,3 +755,52 @@ def test_wizard_tracker_renders_dual_hash_progress() -> None:
     text = _plain(tracker.render(100))
     assert text.count("100%") == 2
     set_language(Language.ZH_CN)
+
+
+def test_wizard_remote_browser_pagination_load_more(tmp_path, monkeypatch) -> None:
+    import qfs.wizard as wizard_module
+
+    monkeypatch.setattr(wizard_module, "DIR_LIST_PAGE_LIMIT", 2)
+    set_language(Language.ZH_CN)
+    try:
+        with WizardRemoteEnv(tmp_path, monkeypatch, "ro") as env:
+            env.pair()
+            for index in range(5):
+                (env.dst / f"dir{index}").mkdir()
+            store = _store(tmp_path)
+
+            async def scenario() -> None:
+                app = WizardApp(store=store)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    screen = RemoteBrowserScreen(
+                        host="127.0.0.1",
+                        port=env.port,
+                        alias="backup",
+                    )
+                    app.push_screen(screen)
+                    await _wait(
+                        lambda: isinstance(app.screen, RemoteBrowserScreen)
+                        and len(app.screen._entries) == 2,
+                        pilot,
+                    )
+                    assert app.screen._next_cursor == "dir1"
+                    assert app.screen.query("#rbrowse-more")
+                    await pilot.click("#rbrowse-more")
+                    await _wait(
+                        lambda: len(app.screen._entries) == 4, pilot
+                    )
+                    assert app.screen._next_cursor == "dir3"
+                    await pilot.click("#rbrowse-more")
+                    await _wait(
+                        lambda: len(app.screen._entries) == 5
+                        and app.screen._next_cursor is None,
+                        pilot,
+                    )
+                    assert {entry["name"] for entry in app.screen._entries} == {
+                        f"dir{index}" for index in range(5)
+                    }
+                    assert not app.screen.query("#rbrowse-more")
+
+            asyncio.run(scenario())
+    finally:
+        set_language(Language.ZH_CN)

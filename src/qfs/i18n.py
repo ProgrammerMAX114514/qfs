@@ -2772,6 +2772,8 @@ def _load_catalog() -> None:
     _register("正在读取远端目录…", en="Reading remote folder…", tw="正在讀取遠端目錄…", hk="正在讀取遠端目錄…")
     _register("读取远端目录失败：{error}", en="Failed to read remote folder: {error}", tw="讀取遠端目錄失敗：{error}", hk="讀取遠端目錄失敗：{error}")
     _register("此目录为空。", en="This folder is empty.", tw="此目錄為空。", hk="此目錄為空。")
+    _register("加载更多", en="Load more", tw="載入更多", hk="載入更多")
+    _register("已显示 {count} 项，仍有更多目录项；点击“加载更多”继续。", en="Showing {count} entries; more items are available. Choose Load more to continue.", tw="已顯示 {count} 項，仍有更多目錄項；點擊「載入更多」繼續。", hk="已顯示 {count} 項，仍有更多目錄項；點擊「載入更多」繼續。")
     _register("目录", en="Folder", tw="目錄", hk="目錄")
     _register("文件", en="File", tw="檔案", hk="檔案")
     _register("特殊项", en="Special", tw="特殊項目", hk="特殊項目")

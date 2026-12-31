@@ -51,14 +51,18 @@ from qfs.net.transport import (
 from qfs.net.uri import RemoteTarget
 
 __all__ = [
+    "DIR_LIST_PAGE_LIMIT",
     "RemoteSession",
     "remote_check_permission",
     "remote_error_from_code",
     "remote_hash",
     "remote_list_dir",
+    "remote_list_dir_page",
     "remote_roots",
     "remote_table_snapshot",
 ]
+
+DIR_LIST_PAGE_LIMIT = 1000
 
 
 class RemoteSession:
@@ -234,13 +238,9 @@ def remote_table_snapshot(
         raise RemoteError(str(exc)) from exc
 
 
-def remote_list_dir(
-    session: RemoteSession, target: RemoteTarget
-) -> list[dict[str, str]]:
-    header, _body = session.call(
-        "dir_list",
-        {"alias": target.alias, "subpath": target.subpath},
-    )
+def _parse_dir_entries(
+    header: dict[str, Any],
+) -> tuple[list[dict[str, str]], str | None]:
     raw = header.get("entries", [])
     if not isinstance(raw, list):
         raise RemoteError(tr("远端响应格式无效。"))
@@ -252,4 +252,43 @@ def remote_list_dir(
         kind = item.get("kind")
         if isinstance(name, str) and isinstance(kind, str):
             entries.append({"name": name, "kind": kind})
+    next_cursor = header.get("next_cursor")
+    if not isinstance(next_cursor, str) or not next_cursor:
+        next_cursor = None
+    return entries, next_cursor
+
+
+def remote_list_dir_page(
+    session: RemoteSession,
+    target: RemoteTarget,
+    *,
+    limit: int = DIR_LIST_PAGE_LIMIT,
+    cursor: str | None = None,
+) -> tuple[list[dict[str, str]], str | None]:
+    params: dict[str, Any] = {
+        "alias": target.alias,
+        "subpath": target.subpath,
+        "limit": limit,
+    }
+    if cursor:
+        params["cursor"] = cursor
+    header, _body = session.call("dir_list", params)
+    return _parse_dir_entries(header)
+
+
+def remote_list_dir(
+    session: RemoteSession, target: RemoteTarget
+) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    cursor: str | None = None
+    while True:
+        page, next_cursor = remote_list_dir_page(
+            session, target, cursor=cursor
+        )
+        entries.extend(page)
+        if not next_cursor:
+            break
+        if next_cursor == cursor:
+            raise RemoteError(tr("远端响应格式无效。"))
+        cursor = next_cursor
     return entries

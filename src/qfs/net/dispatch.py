@@ -51,6 +51,7 @@ _REMOTE_ERROR_KEYS = {
     "lock_busy": "远端目标正被其他操作占用：{root}",
     "hash_failed": "远端哈希计算失败。",
     "table_error": "远端哈希表读取失败。",
+    "snapshot_too_large": "可移植快照超出大小限制。",
     "unknown_operation": "远端不支持的操作：{operation}",
     "invalid_request": "远端请求格式无效。",
     "unpaired": "尚未与该远端设备配对。",
