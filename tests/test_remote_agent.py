@@ -722,3 +722,75 @@ def test_remote_legacy_table_requires_rebuild_and_hash_rebuilds(
         )
         assert code == 0, err
         assert "复用 1" in out
+
+
+def test_remote_plan_passes_snapshot_strict_flags(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import re
+    import time
+
+    from qfs.snapshot_store import export_snapshot
+
+    with AgentEnv(tmp_path, monkeypatch, "ro") as env:
+        env.pair()
+        _write_tree(env.dst)
+        code, out, err = _cli(["hash", env.uri, "--role", "dst"], capsys)
+        assert code == 0, err
+
+        snap_root = tmp_path / "snap-src"
+        snap_root.mkdir()
+        _write_tree(snap_root)
+        code, out, err = _cli(
+            ["hash", str(snap_root), "--role", "src"], capsys
+        )
+        assert code == 0, err
+        snapshot = tmp_path / "src.qfsnap"
+        export_snapshot(snap_root, Role.SRC, snapshot)
+        code, out, err = _cli(
+            ["snapshot", "import", str(snapshot)], capsys
+        )
+        assert code == 0, out + err
+        ref = re.search(r"snap-[0-9a-f]{16}", out).group(0)
+
+        code, out, err = _cli(
+            [
+                "plan",
+                f"snapshot:{ref}",
+                env.uri,
+                "--no-pager",
+                "--require-trusted-snapshot",
+                "--reject-expired-snapshot",
+            ],
+            capsys,
+        )
+        assert code == 0, out + err
+        assert "同步计划" in out
+
+        expired = tmp_path / "expired.qfsnap"
+        export_snapshot(
+            snap_root,
+            Role.SRC,
+            expired,
+            valid_for_hours=1,
+            now_ns=time.time_ns() - 3 * 3600 * 1_000_000_000,
+        )
+        code, out, err = _cli(
+            ["snapshot", "import", str(expired)], capsys
+        )
+        assert code == 0, out + err
+        old_ref = re.search(r"snap-[0-9a-f]{16}", out).group(0)
+        assert old_ref != ref
+
+        code, out, err = _cli(
+            [
+                "plan",
+                f"snapshot:{old_ref}",
+                env.uri,
+                "--no-pager",
+                "--reject-expired-snapshot",
+            ],
+            capsys,
+        )
+        assert code == 2
+        assert "已过期" in err

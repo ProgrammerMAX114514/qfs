@@ -87,7 +87,11 @@ def _export(args: Any, console: Console) -> int:
 
 def _import(args: Any, console: Console) -> int:
     store = SnapshotStore()
-    record = store.import_file(args.file)
+    record = store.import_file(
+        args.file,
+        require_trusted=args.require_trusted_snapshot,
+        reject_expired=args.reject_expired_snapshot,
+    )
     console.message(
         tr("已导入签名快照：{ref}").format(
             ref=sanitize_terminal_text(record.ref)

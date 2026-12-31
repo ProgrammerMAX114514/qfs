@@ -19,9 +19,13 @@ import struct
 import time
 from pathlib import Path
 
+import pytest
+
 from qfs import cli, hashing
+from qfs.errors import SnapshotError
 from qfs.exclude import ExcludeRules
 from qfs.models import Role
+from qfs.net.identity import PeerStore, load_or_create_identity
 from qfs.snapshot_store import (
     MAGIC,
     SnapshotStore,
@@ -314,7 +318,7 @@ def test_snapshot_tamper_rejected_and_store_unchanged(
 def test_snapshot_unknown_device_warning_and_expiry_prompt(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    state_a, _store_a = _setup_states(tmp_path, monkeypatch, "alice")
+    _setup_states(tmp_path, monkeypatch, "alice")
     src = tmp_path / "src"
     src.mkdir()
     _write_tree(src, {"a.txt": b"content"})
@@ -438,3 +442,186 @@ def test_snapshot_rules_mismatch_blocks_offline_plan(
     assert parse_snapshot_ref(f"snapshot:{src_ref}") == src_ref
     assert parse_snapshot_ref(f"snap:{src_ref}") == src_ref
     assert parse_snapshot_ref("some/local/path") is None
+
+
+def test_snapshot_strict_trust_and_expiry_flags(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    _setup_states(tmp_path, monkeypatch, "alice")
+    src = tmp_path / "src"
+    src.mkdir()
+    _write_tree(src, {"a.txt": b"content"})
+    hashing.hash_root(src, Role.SRC, ExcludeRules(()))
+    expired = tmp_path / "expired.qfsnap"
+    export_snapshot(
+        src,
+        Role.SRC,
+        expired,
+        valid_for_hours=1,
+        now_ns=time.time_ns() - 3 * 3600 * 1_000_000_000,
+    )
+
+    # A snapshot signed by the local device is trusted under strict mode.
+    code, out, err = _cli(
+        [
+            "snapshot",
+            "import",
+            str(expired),
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 0, out + err
+
+    # Under a fresh device (bob) the snapshot is unknown and expired.
+    _setup_states(tmp_path, monkeypatch, "bob")
+    code, out, err = _cli(
+        [
+            "snapshot",
+            "import",
+            str(expired),
+            "--reject-expired-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 2
+    assert "已过期" in err and "拒绝" in err
+    code, out, err = _cli(
+        [
+            "snapshot",
+            "import",
+            str(expired),
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 2
+    assert "可信设备" in err
+    code, out, err = _cli(["snapshot", "list"], capsys)
+    assert code == 0 and "导入区为空" in out
+
+    # Default import and planning remain lenient (warnings only).
+    code, out, err = _cli(
+        ["snapshot", "import", str(expired)], capsys
+    )
+    assert code == 0, out + err
+    ref = _ref_from_output(out)
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    _write_tree(dst, {"a.txt": b"old"})
+    hashing.hash_root(dst, Role.DST, ExcludeRules(()))
+    code, out, err = _cli(
+        ["plan", f"snapshot:{ref}", str(dst), "--no-pager"], capsys
+    )
+    assert code == 0, out + err
+    assert "导入快照已过期" in out
+
+    code, out, err = _cli(
+        [
+            "plan",
+            f"snapshot:{ref}",
+            str(dst),
+            "--no-pager",
+            "--reject-expired-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 2
+    assert "已过期" in err and "拒绝" in err
+    code, out, err = _cli(
+        [
+            "plan",
+            f"snapshot:{ref}",
+            str(dst),
+            "--no-pager",
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 2
+    assert "可信设备" in err
+
+
+def test_snapshot_strict_trust_recomputes_and_fails_closed(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    state, _store_dir = _setup_states(tmp_path, monkeypatch, "main")
+    load_or_create_identity(state)
+    peer_state = tmp_path / "peer-state"
+    peer_identity = load_or_create_identity(peer_state)
+    PeerStore(state).add(
+        cert_pem=peer_identity.cert_pem,
+        host="127.0.0.1",
+        port=7443,
+        name="peer",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    _write_tree(src, {"a.txt": b"content"})
+    hashing.hash_root(src, Role.SRC, ExcludeRules(()))
+    snapshot = tmp_path / "peer.qfsnap"
+    export_snapshot(src, Role.SRC, snapshot, identity=peer_identity)
+
+    code, out, err = _cli(
+        [
+            "snapshot",
+            "import",
+            str(snapshot),
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 0, out + err
+    ref = _ref_from_output(out)
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    _write_tree(dst, {"a.txt": b"old"})
+    hashing.hash_root(dst, Role.DST, ExcludeRules(()))
+    code, out, err = _cli(
+        [
+            "plan",
+            f"snapshot:{ref}",
+            str(dst),
+            "--no-pager",
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 0, out + err
+
+    # Revoking the peer rejects under strict mode even though the stored
+    # ImportedSnapshot.trusted flag is still true.
+    assert SnapshotStore().get(ref).trusted is True
+    PeerStore(state).remove(peer_identity.device_id)
+    assert SnapshotStore().get(ref).trusted is True
+    code, out, err = _cli(
+        [
+            "plan",
+            f"snapshot:{ref}",
+            str(dst),
+            "--no-pager",
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 2
+    assert "可信设备" in err
+
+    # Corrupt trust state fails closed at load and import time.
+    (state / "peers.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(SnapshotError) as excinfo:
+        SnapshotStore().load_verified(
+            ref, expected_role=Role.SRC, require_trusted=True
+        )
+    assert "信任状态" in str(excinfo.value)
+    code, out, err = _cli(
+        [
+            "snapshot",
+            "import",
+            str(snapshot),
+            "--require-trusted-snapshot",
+        ],
+        capsys,
+    )
+    assert code == 2
+    assert "信任状态" in err

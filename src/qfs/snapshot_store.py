@@ -569,15 +569,80 @@ def _known_devices() -> dict[str, str]:
     return known
 
 
+def _strict_known_devices() -> dict[str, str]:
+    """Recompute currently trusted devices, failing closed on unreadable state."""
+    state = client_state_dir()
+    try:
+        base = ensure_private_dir(state)
+        identity_dir = base / "identity"
+        cert_path = identity_dir / "cert.pem"
+        key_path = identity_dir / "key.pem"
+        cert_exists = os.path.lexists(cert_path)
+        key_exists = os.path.lexists(key_path)
+        known: dict[str, str] = {}
+        if cert_exists and key_exists:
+            local = load_identity(state)
+            known[local.device_id] = ""
+        elif cert_exists or key_exists:
+            raise SnapshotError(
+                tr("设备身份文件不完整：证书或私钥缺失。")
+            )
+        for peer in PeerStore(state).list():
+            known.setdefault(peer.id, peer.name)
+    except SnapshotError:
+        raise
+    except (QfsError, OSError, ValueError) as exc:
+        raise SnapshotError(
+            tr("无法读取本机信任状态：{error}").format(error=exc)
+        ) from exc
+    return known
+
+
+def _enforce_snapshot_policy(
+    signed: SignedSnapshot,
+    *,
+    require_trusted: bool,
+    reject_expired: bool,
+    now_ns: int | None = None,
+) -> None:
+    if reject_expired:
+        now = current_time_ns() if now_ns is None else int(now_ns)
+        if snapshot_expired(signed.expires_at_ns, now_ns=now):
+            raise SnapshotError(
+                tr("快照已过期（{time}），已拒绝使用。").format(
+                    time=format_time_ns(signed.expires_at_ns)
+                )
+            )
+    if require_trusted:
+        known = _strict_known_devices()
+        if signed.device_id not in known:
+            raise SnapshotError(
+                tr("快照签名设备不在本机可信设备中：{device_id}").format(
+                    device_id=signed.device_id
+                )
+            )
+
+
 def load_plan_input(
-    arg: str, role: Role
+    arg: str,
+    role: Role,
+    *,
+    require_trusted: bool = False,
+    reject_expired: bool = False,
+    now_ns: int | None = None,
 ) -> tuple[HashSnapshot, SignedSnapshot, ImportedSnapshot] | None:
     """Load an imported snapshot reference as a plan input, else None."""
     ref = parse_snapshot_ref(arg)
     if ref is None:
         return None
     store = SnapshotStore()
-    signed, record = store.load_verified(ref, expected_role=role)
+    signed, record = store.load_verified(
+        ref,
+        expected_role=role,
+        require_trusted=require_trusted,
+        reject_expired=reject_expired,
+        now_ns=now_ns,
+    )
     return to_hash_snapshot(signed.portable), signed, record
 
 
@@ -640,9 +705,22 @@ class SnapshotStore:
             )
         return self.base_dir / f"{ref}.qfsnap"
 
-    def import_file(self, path: str | os.PathLike[str]) -> ImportedSnapshot:
+    def import_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        require_trusted: bool = False,
+        reject_expired: bool = False,
+        now_ns: int | None = None,
+    ) -> ImportedSnapshot:
         file_path = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
         signed = load_snapshot_file(file_path)
+        _enforce_snapshot_policy(
+            signed,
+            require_trusted=require_trusted,
+            reject_expired=reject_expired,
+            now_ns=now_ns,
+        )
         raw = signed.envelope_bytes
         file_hash = hashlib.sha256(raw).hexdigest()
         snapshots = self._load_index()
@@ -711,6 +789,9 @@ class SnapshotStore:
         ref: str,
         *,
         expected_role: Role | None = None,
+        require_trusted: bool = False,
+        reject_expired: bool = False,
+        now_ns: int | None = None,
     ) -> tuple[SignedSnapshot, ImportedSnapshot]:
         record = self.get(ref)
         path = self.snapshot_path(ref)
@@ -741,6 +822,12 @@ class SnapshotStore:
                     "导入快照角色为 {actual}，但此处需要 {expected} 角色。"
                 ).format(actual=signed.role.value, expected=expected_role.value)
             )
+        _enforce_snapshot_policy(
+            signed,
+            require_trusted=require_trusted,
+            reject_expired=reject_expired,
+            now_ns=now_ns,
+        )
         return signed, record
 
     def remove(self, ref: str) -> ImportedSnapshot:

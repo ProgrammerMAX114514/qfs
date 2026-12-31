@@ -166,10 +166,17 @@ def plan_remote(
     delete: bool,
     no_pager: bool,
     console: Console,
+    require_trusted_snapshot: bool = False,
+    reject_expired_snapshot: bool = False,
 ) -> int:
     if is_remote_uri(src_arg):
         raise UsageError(tr("目前仅目标端支持远端 URI。"))
-    src_loaded = load_plan_input(src_arg, Role.SRC)
+    src_loaded = load_plan_input(
+        src_arg,
+        Role.SRC,
+        require_trusted=require_trusted_snapshot,
+        reject_expired=reject_expired_snapshot,
+    )
     prefix_lines: list[str] = []
     if src_loaded is not None:
         src_snapshot, _signed, src_record = src_loaded
