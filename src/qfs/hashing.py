@@ -28,12 +28,18 @@ import blake3
 
 from qfs import safeio
 from qfs.concurrency import run_jobs, worker_limits
-from qfs.errors import CancelledError, ScanError, TableError
+from qfs.errors import (
+    CancelledError,
+    ScanError,
+    TableError,
+    TableVersionError,
+)
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.fs import (
     _stat_is_reparse,
     api_path,
+    file_fingerprint,
     make_path_key,
     scan_tree,
 )
@@ -161,10 +167,43 @@ class HashBuildResult:
     hashed_bytes: int = 0
 
 
-def _load_old_snapshot(root: Path, role: Role) -> HashSnapshot | None:
+def _load_old_snapshot(
+    root: Path, role: Role
+) -> tuple[HashSnapshot | None, list[str]]:
     if not table_exists(root, role):
-        return None
-    return load_snapshot(root, role)
+        return None, []
+    try:
+        return load_snapshot(root, role), []
+    except TableVersionError as exc:
+        return None, [
+            tr(
+                "检测到旧版哈希表（版本 {version}），正在重建为版本 {current}。"
+            ).format(version=exc.found, current=exc.current)
+        ]
+
+
+def _cache_entry_matches(cached: Entry | None, current: Entry) -> bool:
+    if (
+        cached is None
+        or cached.kind is not EntryKind.FILE
+        or current.kind is not EntryKind.FILE
+    ):
+        return False
+    if (
+        cached.size != current.size
+        or cached.mtime_ns != current.mtime_ns
+        or cached.digest is None
+        or len(cached.digest) != 32
+    ):
+        return False
+    if current.file_id is not None and cached.file_id is not None:
+        if current.ctime_ns is None or cached.ctime_ns is None:
+            return False
+        return (
+            current.ctime_ns == cached.ctime_ns
+            and current.file_id == cached.file_id
+        )
+    return True
 
 
 def hash_root(
@@ -179,7 +218,7 @@ def hash_root(
 ) -> HashBuildResult:
     """Scan one root and atomically build its role-specific hash table."""
     _raise_if_cancelled(cancel_event)
-    old = _load_old_snapshot(root, role)
+    old, notices = _load_old_snapshot(root, role)
     scanned = scan_tree(root, rules)
     _raise_if_cancelled(cancel_event)
     if scanned.errors:
@@ -194,15 +233,7 @@ def hash_root(
             entries[key] = entry
             continue
         cached = old.entries.get(key) if old is not None else None
-        if (
-            not rehash
-            and cached is not None
-            and cached.kind is EntryKind.FILE
-            and cached.size == entry.size
-            and cached.mtime_ns == entry.mtime_ns
-            and cached.digest is not None
-            and len(cached.digest) == 32
-        ):
+        if not rehash and _cache_entry_matches(cached, entry):
             entries[key] = Entry(
                 rel_path=entry.rel_path,
                 path_key=key,
@@ -210,6 +241,8 @@ def hash_root(
                 size=entry.size,
                 mtime_ns=entry.mtime_ns,
                 digest=cached.digest,
+                ctime_ns=entry.ctime_ns,
+                file_id=entry.file_id,
             )
             cache_hits += 1
         else:
@@ -238,6 +271,7 @@ def hash_root(
             _raise_if_cancelled(cancel_event)
             if progress is not None:
                 progress.add_file(st.st_size)
+            ctime_ns, file_id = file_fingerprint(st)
             return Entry(
                 rel_path=task.entry.rel_path,
                 path_key=task.entry.path_key,
@@ -245,6 +279,8 @@ def hash_root(
                 size=st.st_size,
                 mtime_ns=st.st_mtime_ns,
                 digest=digest,
+                ctime_ns=ctime_ns,
+                file_id=file_id,
             )
 
         def weight(task: object) -> int:
@@ -311,7 +347,7 @@ def hash_root(
     )
     return HashBuildResult(
         snapshot=snapshot,
-        warnings=scanned.warnings,
+        warnings=[*notices, *scanned.warnings],
         cache_hits=cache_hits,
         hashed_files=hashed_files,
         hashed_bytes=hashed_bytes,

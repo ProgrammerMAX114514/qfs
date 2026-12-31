@@ -617,6 +617,18 @@ def _entry_from_wire(raw: dict[str, Any]) -> Entry:
         digest = bytes.fromhex(digest_text) if digest_text else None
         if digest is not None and len(digest) != 32:
             raise ValueError
+        ctime_ns = raw.get("ctime_ns")
+        if ctime_ns is not None and (
+            not isinstance(ctime_ns, int) or isinstance(ctime_ns, bool)
+        ):
+            raise ValueError
+        file_id = raw.get("file_id")
+        if file_id is not None and (
+            not isinstance(file_id, str)
+            or not file_id
+            or len(file_id) > 256
+        ):
+            raise ValueError
         return Entry(
             rel_path=rel_path,
             path_key=path_key,
@@ -624,6 +636,8 @@ def _entry_from_wire(raw: dict[str, Any]) -> Entry:
             size=size,
             mtime_ns=mtime_ns,
             digest=digest,
+            ctime_ns=ctime_ns,
+            file_id=file_id,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise RemoteError(tr("远端响应格式无效。")) from exc

@@ -86,6 +86,24 @@ def _stat_is_reparse(st: os.stat_result) -> bool:
     return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def file_fingerprint(
+    st: os.stat_result,
+) -> tuple[int | None, str | None]:
+    """Return the ``(ctime_ns, file_id)`` cache fingerprint for a stat result.
+
+    ``file_id`` combines device and inode (volume serial and file index on
+    Windows) and is ``None`` when the filesystem does not report an inode.
+    """
+    ctime_ns = getattr(st, "st_ctime_ns", None)
+    if not isinstance(ctime_ns, int) or isinstance(ctime_ns, bool):
+        ctime_ns = None
+    inode = int(getattr(st, "st_ino", 0) or 0)
+    if inode == 0:
+        return ctime_ns, None
+    device = int(getattr(st, "st_dev", 0) or 0)
+    return ctime_ns, f"{device:x}:{inode:x}"
+
+
 def _entry_is_reparse(entry: os.DirEntry[str], st: os.stat_result) -> bool:
     try:
         if entry.is_symlink():
@@ -334,11 +352,14 @@ def _ensure_parent_dirs(
                 tr("{path}: 父路径不是真实目录").format(path=parent_rel)
             )
             return False
+        ctime_ns, file_id = file_fingerprint(st)
         entries[key] = Entry(
             rel_path=parent_rel,
             path_key=key,
             kind=EntryKind.DIR,
             mtime_ns=st.st_mtime_ns,
+            ctime_ns=ctime_ns,
+            file_id=file_id,
         )
     return ok
 
@@ -382,7 +403,9 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                             result.errors.append(str(exc))
                         continue
                     try:
-                        st = child.stat(follow_symlinks=False)
+                        # os.lstat reports inode/file-id on Windows, whereas
+                        # DirEntry.stat leaves st_ino at 0 there.
+                        st = os.lstat(child.path)
                     except OSError as exc:
                         result.errors.append(
                             tr("{path}: 无法读取元数据：{exc}").format(
@@ -398,6 +421,7 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                         if rules.is_excluded(rel, raw_is_dir):
                             continue
                         key = make_path_key(rel)
+                        ctime_ns, file_id = file_fingerprint(st)
                         _add_entry(
                             result.entries,
                             Entry(
@@ -405,6 +429,8 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                                 path_key=key,
                                 kind=EntryKind.SPECIAL,
                                 mtime_ns=st.st_mtime_ns,
+                                ctime_ns=ctime_ns,
+                                file_id=file_id,
                             ),
                             result.errors,
                         )
@@ -418,6 +444,7 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                     if raw_is_dir:
                         if not excluded:
                             key = make_path_key(rel)
+                            ctime_ns, file_id = file_fingerprint(st)
                             _add_entry(
                                 result.entries,
                                 Entry(
@@ -425,6 +452,8 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                                     path_key=key,
                                     kind=EntryKind.DIR,
                                     mtime_ns=st.st_mtime_ns,
+                                    ctime_ns=ctime_ns,
+                                    file_id=file_id,
                                 ),
                                 result.errors,
                             )
@@ -445,6 +474,7 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                         root, rel, result.entries, result.errors
                     ):
                         continue
+                    ctime_ns, file_id = file_fingerprint(st)
                     _add_entry(
                         result.entries,
                         Entry(
@@ -453,6 +483,8 @@ def scan_tree(root: Path, rules: ExcludeRules) -> ScanResult:
                             kind=EntryKind.FILE,
                             size=st.st_size,
                             mtime_ns=st.st_mtime_ns,
+                            ctime_ns=ctime_ns,
+                            file_id=file_id,
                         ),
                         result.errors,
                     )

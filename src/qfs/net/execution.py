@@ -36,6 +36,7 @@ from qfs.errors import (
     RemoteError,
     RootError,
     TableError,
+    TableVersionError,
     TransferError,
     UsageError,
 )
@@ -119,6 +120,8 @@ def _entry_to_wire(entry: Entry) -> dict[str, Any]:
         "size": entry.size,
         "mtime_ns": entry.mtime_ns,
         "digest": entry.digest.hex() if entry.digest is not None else "",
+        "ctime_ns": entry.ctime_ns,
+        "file_id": entry.file_id,
     }
 
 
@@ -154,6 +157,8 @@ def _normalize_entry(entry: Entry, profile: object) -> Entry:
         size=entry.size,
         mtime_ns=entry.mtime_ns,
         digest=entry.digest,
+        ctime_ns=entry.ctime_ns,
+        file_id=entry.file_id,
     )
 
 
@@ -304,7 +309,17 @@ class AgentExecution:
                     code="missing_table",
                     args={"role": Role.DST.value},
                 )
-            dst_snapshot = load_snapshot(resolved.target_dir, Role.DST)
+            try:
+                dst_snapshot = load_snapshot(resolved.target_dir, Role.DST)
+            except TableVersionError as exc:
+                raise RemoteError(
+                    tr("远端哈希表版本过旧，请先运行 qfs hash 重新建表。"),
+                    code="table_rebuild_required",
+                ) from exc
+            except TableError as exc:
+                raise RemoteError(
+                    tr("远端哈希表读取失败。"), code="table_error"
+                ) from exc
             portable_dst = from_hash_snapshot(dst_snapshot)
             if portable_dst.content_digest.hex() != baseline_digest:
                 raise RemoteError(

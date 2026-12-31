@@ -16,20 +16,29 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
+from types import SimpleNamespace
 
 import blake3
 import pytest
 
 from qfs import transfer as transfer_module
 from qfs.control import TransferControl
-from qfs.errors import PlanError, TableError
+from qfs.errors import PlanError, TableError, TableVersionError
 from qfs.exclude import ExcludeRules
-from qfs.hashing import hash_root
-from qfs.models import EntryKind, Role
+from qfs.fs import file_fingerprint
+from qfs.hashing import _cache_entry_matches, hash_root
+from qfs.models import Entry, EntryKind, Role
 from qfs.planner import build_plan
 from qfs.tables import load_snapshot, table_path, table_exists
 from qfs.transfer import transfer_file
-from tests.helpers import entry, snapshot, transfer_item, write_file
+from tests.helpers import (
+    entry,
+    snapshot,
+    transfer_item,
+    write_file,
+    write_v1_table,
+)
 
 
 def test_exclude_git_style_and_reserved_qfs() -> None:
@@ -132,15 +141,135 @@ def test_hash_table_roles_incremental_cache_and_rehash(tmp_path) -> None:
     (root / "a.bin").write_bytes(b"ALPHA")
     os.utime(root / "a.bin", ns=(original_mtime, original_mtime))
     cached = hash_root(root, Role.SRC, rules)
-    assert cached.hashed_files == 0
-    assert cached.snapshot.entries["a.bin"].digest == blake3.blake3(b"alpha").digest()
+    if os.name == "nt":
+        # Windows st_ctime is creation time and the inode is unchanged, so an
+        # in-place rewrite preserving size and mtime still hits the cache.
+        assert cached.hashed_files == 0
+        assert (
+            cached.snapshot.entries["a.bin"].digest
+            == blake3.blake3(b"alpha").digest()
+        )
+    else:
+        # POSIX updates ctime on write, so the fingerprint changes.
+        assert cached.hashed_files == 1
+        assert (
+            cached.snapshot.entries["a.bin"].digest
+            == blake3.blake3(b"ALPHA").digest()
+        )
     forced = hash_root(root, Role.SRC, rules, rehash=True)
     assert forced.hashed_files == 2
     assert forced.snapshot.entries["a.bin"].digest == blake3.blake3(b"ALPHA").digest()
 
+    # Replacing the file changes its file id even when size and mtime match.
+    replacement = root / "a.replacement"
+    replacement.write_bytes(b"OMEGA")
+    os.utime(replacement, ns=(original_mtime, original_mtime))
+    os.replace(replacement, root / "a.bin")
+    replaced = hash_root(root, Role.SRC, rules)
+    assert replaced.hashed_files == 1
+    assert (
+        replaced.snapshot.entries["a.bin"].digest
+        == blake3.blake3(b"OMEGA").digest()
+    )
+
     shutil.copyfile(table_path(root, Role.SRC), table_path(root, Role.DST))
     with pytest.raises(TableError):
         load_snapshot(root, Role.DST)
+
+
+def test_hash_cache_fingerprint_matching_and_fallback() -> None:
+    digest = b"\x01" * 32
+    base = dict(
+        rel_path="a.bin",
+        path_key="a.bin",
+        kind=EntryKind.FILE,
+        size=5,
+        mtime_ns=100,
+        digest=digest,
+        ctime_ns=200,
+        file_id="7:8",
+    )
+    cached = Entry(**base)
+    current = Entry(**base)
+    assert _cache_entry_matches(cached, current)
+
+    assert not _cache_entry_matches(
+        cached, Entry(**{**base, "ctime_ns": 201})
+    )
+    assert not _cache_entry_matches(
+        cached, Entry(**{**base, "file_id": "7:9"})
+    )
+    assert not _cache_entry_matches(
+        Entry(**{**base, "digest": None}), current
+    )
+    # A freshly scanned entry has no digest yet; the cached digest is used.
+    assert _cache_entry_matches(cached, Entry(**{**base, "digest": None}))
+    assert not _cache_entry_matches(
+        cached, Entry(**{**base, "kind": EntryKind.DIR})
+    )
+
+    # When either side lacks a file id, fall back to kind/size/mtime/digest.
+    assert _cache_entry_matches(
+        Entry(**{**base, "file_id": None}),
+        Entry(**{**base, "ctime_ns": 999, "file_id": "7:9"}),
+    )
+    assert _cache_entry_matches(
+        cached,
+        Entry(**{**base, "ctime_ns": 999, "file_id": None}),
+    )
+    assert not _cache_entry_matches(
+        Entry(**{**base, "file_id": None}),
+        Entry(**{**base, "size": 6, "file_id": None}),
+    )
+
+    # st_ino == 0 means no stable file id is available.
+    assert file_fingerprint(
+        SimpleNamespace(st_ctime_ns=123, st_ino=0, st_dev=5)
+    ) == (123, None)
+    assert file_fingerprint(
+        SimpleNamespace(st_ctime_ns=123, st_ino=16, st_dev=5)
+    ) == (123, "5:10")
+
+
+def test_legacy_v1_table_requires_rebuild_and_hash_rebuilds(tmp_path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    write_file(root, "a.bin", b"alpha", mtime_ns=1_600_000_000_000_000_000)
+    old_entry = entry(
+        "a.bin", data=b"alpha", mtime_ns=1_600_000_000_000_000_000
+    )
+    table = write_v1_table(root, Role.SRC, [old_entry])
+    assert table.exists()
+
+    with pytest.raises(TableVersionError) as excinfo:
+        load_snapshot(root, Role.SRC)
+    assert excinfo.value.found == 1
+    assert excinfo.value.current == 2
+    assert "qfs hash" in str(excinfo.value)
+
+    rules = ExcludeRules(())
+    rebuilt = hash_root(root, Role.SRC, rules)
+    assert rebuilt.cache_hits == 0
+    assert rebuilt.hashed_files == 1
+    assert any("旧版哈希表" in warning for warning in rebuilt.warnings)
+    loaded = load_snapshot(root, Role.SRC)
+    assert loaded.entries["a.bin"].digest == blake3.blake3(b"alpha").digest()
+    assert loaded.entries["a.bin"].ctime_ns is not None
+    stat = os.lstat(root / "a.bin")
+    if stat.st_ino:
+        assert loaded.entries["a.bin"].file_id == file_fingerprint(stat)[1]
+    conn = sqlite3.connect(str(table_path(root, Role.SRC)))
+    try:
+        version = conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert version == ("2",)
+
+    cached = hash_root(root, Role.SRC, rules)
+    assert cached.cache_hits == 1
+    assert cached.hashed_files == 0
 
 
 def test_transfer_verified_mtime_and_empty_file(tmp_path) -> None:

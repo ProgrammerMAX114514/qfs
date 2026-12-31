@@ -44,6 +44,7 @@ from qfs.fs import (
     ensure_roots_distinct,
     ensure_safe_parents,
     ensure_state_subdir,
+    file_fingerprint,
     free_space,
     fs_join,
     locked_roots,
@@ -648,12 +649,15 @@ def _create_directories(
             ensure_safe_parents(dst_root, entry.rel_path)
         except RootError as exc:
             raise PlanError(str(exc)) from exc
+        ctime_ns, file_id = file_fingerprint(st)
         updates.append(
             Entry(
                 rel_path=entry.rel_path,
                 path_key=entry.path_key,
                 kind=EntryKind.DIR,
                 mtime_ns=st.st_mtime_ns,
+                ctime_ns=ctime_ns,
+                file_id=file_id,
             )
         )
     return updates

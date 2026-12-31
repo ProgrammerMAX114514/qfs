@@ -51,6 +51,7 @@ _REMOTE_ERROR_KEYS = {
     "lock_busy": "远端目标正被其他操作占用：{root}",
     "hash_failed": "远端哈希计算失败。",
     "table_error": "远端哈希表读取失败。",
+    "table_rebuild_required": "远端哈希表版本过旧，请先运行 qfs hash 重新建表。",
     "snapshot_too_large": "可移植快照超出大小限制。",
     "unknown_operation": "远端不支持的操作：{operation}",
     "invalid_request": "远端请求格式无效。",

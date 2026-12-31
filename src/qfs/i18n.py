@@ -563,6 +563,30 @@ def _load_catalog() -> None:
         hk="不支援的雜湊表版本：{version}（目前為 {current}），請重新建立雜湊表。",
     )
     _register(
+        "哈希表版本过旧：{version}（当前为 {current}）；请先运行 qfs hash 重新建表。",
+        en="Hash table version is too old: {version} (current is {current}); run qfs hash to rebuild it first.",
+        tw="雜湊表版本過舊：{version}（目前為 {current}）；請先執行 qfs hash 重新建立雜湊表。",
+        hk="雜湊表版本過舊：{version}（目前為 {current}）；請先執行 qfs hash 重新建立雜湊表。",
+    )
+    _register(
+        "检测到旧版哈希表（版本 {version}），正在重建为版本 {current}。",
+        en="Detected an older hash table (version {version}); rebuilding as version {current}.",
+        tw="偵測到舊版雜湊表（版本 {version}），正在重建為版本 {current}。",
+        hk="偵測到舊版雜湊表（版本 {version}），正在重建為版本 {current}。",
+    )
+    _register(
+        "条目指纹无效：{path}",
+        en="Invalid entry fingerprint: {path}",
+        tw="項目指紋無效：{path}",
+        hk="項目指紋無效：{path}",
+    )
+    _register(
+        "远端哈希表版本过旧，请先运行 qfs hash 重新建表。",
+        en="Remote hash table version is too old; run qfs hash to rebuild it first.",
+        tw="遠端雜湊表版本過舊，請先執行 qfs hash 重新建立雜湊表。",
+        hk="遠端雜湊表版本過舊，請先執行 qfs hash 重新建立雜湊表。",
+    )
+    _register(
         "哈希表角色不符：文件记录为 {recorded}，本次需要 {required}。",
         en="Hash table role mismatch: file records {recorded}, but {required} is required.",
         tw="雜湊表角色不符：檔案記錄為 {recorded}，本次需要 {required}。",

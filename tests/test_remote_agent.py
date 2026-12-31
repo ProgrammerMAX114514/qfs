@@ -673,3 +673,52 @@ def test_agent_key_loop_exits_on_ctrl_c_and_eof(monkeypatch) -> None:
         assert any("按 P 生成一次性配对码" in line for line in console.messages)
         if "p" in sequence:
             assert any("一次性配对码：" in line for line in console.messages)
+
+
+def test_remote_legacy_table_requires_rebuild_and_hash_rebuilds(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import blake3
+
+    from qfs.net.uri import parse_remote_target
+    from tests.helpers import entry, write_v1_table
+
+    with AgentEnv(tmp_path, monkeypatch, "ro") as env:
+        env.pair()
+        (env.dst / "a.txt").write_bytes(b"alpha")
+        write_v1_table(env.dst, Role.DST, [entry("a.txt", data=b"alpha")])
+        target = parse_remote_target(env.uri)
+
+        with RemoteSession(target) as session:
+            with pytest.raises(RemoteError) as excinfo:
+                remote_table_snapshot(session, target, Role.DST)
+        assert excinfo.value.code == "table_rebuild_required"
+        assert "qfs hash" in str(excinfo.value)
+
+        _write_tree(env.src)
+        code, out, err = _cli(["hash", str(env.src), "--role", "src"], capsys)
+        assert code == 0, err
+
+        code, out, err = _cli(
+            ["plan", str(env.src), env.uri, "--no-pager"], capsys
+        )
+        assert code == 2
+        assert "版本过旧" in err
+
+        code, out, err = _cli(
+            ["hash", env.uri, "--role", "dst"], capsys
+        )
+        assert code == 0, err
+        assert "旧版哈希表" in out
+        with RemoteSession(target) as session:
+            snapshot = remote_table_snapshot(session, target, Role.DST)
+        assert (
+            snapshot.entries["a.txt"].digest
+            == blake3.blake3(b"alpha").digest()
+        )
+
+        code, out, err = _cli(
+            ["hash", env.uri, "--role", "dst"], capsys
+        )
+        assert code == 0, err
+        assert "复用 1" in out

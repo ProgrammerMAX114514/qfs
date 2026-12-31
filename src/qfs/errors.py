@@ -39,6 +39,17 @@ class TableError(QfsError):
     """Hash table is missing, corrupt, or incompatible."""
 
 
+class TableVersionError(TableError):
+    """Hash table uses an older schema and must be rebuilt."""
+
+    def __init__(
+        self, message: str, *, found: int, current: int
+    ) -> None:
+        super().__init__(message)
+        self.found = found
+        self.current = current
+
+
 class PortableError(QfsError):
     """Portable snapshot encoding, decoding, or conversion failed."""
 

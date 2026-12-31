@@ -39,6 +39,7 @@ from qfs.errors import (
     RootError,
     ScanError,
     TableError,
+    TableVersionError,
     UsageError,
 )
 from qfs.exclude import ExcludeRules
@@ -1140,6 +1141,11 @@ class AgentServer:
                     tr("远端目标正被其他操作占用：{root}").format(root=alias),
                     code="lock_busy",
                     args={"root": alias},
+                ) from exc
+            except TableVersionError as exc:
+                raise RemoteError(
+                    tr("远端哈希表版本过旧，请先运行 qfs hash 重新建表。"),
+                    code="table_rebuild_required",
                 ) from exc
             try:
                 if len(snapshot.entries) > DEFAULT_MAX_ENTRIES:
