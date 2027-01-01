@@ -28,7 +28,7 @@ that one is approved manually in the review session.
 | `dismiss_stale_reviews` | `true` | A new commit invalidates earlier approvals |
 | `require_last_push_approval` | `true` | The last pusher cannot supply the approval |
 | `enforce_admins` | `true` | Admins are bound by the rule too |
-| `required_status_checks` | `Verify and test`, strict | The single CI check (verify, full tests, text hygiene, signature headers) must pass on an up-to-date branch |
+| `required_status_checks` | `Verify and test`, strict | The single CI check (verify, ruff lint, full tests, text hygiene, strict commit-signature policy) must pass on an up-to-date branch |
 | `allow_force_pushes` / `allow_deletions` | `false` | No force pushes, no branch deletion |
 | `required_linear_history` | `false` | Merge commits are allowed and required; squash/rebase are disabled at repository level |
 
@@ -71,8 +71,10 @@ Rules for the reviewer session:
    pushes the branch.
 2. The author opens the pull request (template: summary, type, local
    verification, checklist).
-3. CI runs `Verify and test` (`release.py verify`, full pytest with an
-   explicit test directory, `devtool check-text`, `devtool check-signatures`).
+3. CI runs `Verify and test` (`release.py verify`, `ruff check src tests tools`,
+   full pytest with an explicit test directory, `devtool check-text`, and
+   strict `devtool check-signatures --crypto --mode pr|main` against the base
+   allowlist and web-flow rules).
 4. GitHub automatically requests a review from `@BuddyPRReviewer` through
    `.github/CODEOWNERS`.
 5. The reviewer submits a `COMMENTED` review with verification notes and
@@ -132,9 +134,11 @@ that receives the reviewer approval before merging.
   configuration; compare against known open defects. Run
   `python tools/release.py verify`, the full pytest suite with an explicit
   test directory, `python tools/devtool.py check-text`, and
-  `python tools/devtool.py check-signatures --base main`. Inspect the
-  `gpgsig` commit header instead of `%G?`. Re-check every claim in the PR
-  description (counts, coverage, call sites) independently.
+  `python tools/devtool.py check-signatures --crypto --mode pr --base main
+  --allowed-signers-file .github/gpg-allowed-signers`. Inspect the `gpgsig`
+  commit header and `VALIDSIG` fingerprint/policy result instead of `%G?`.
+  Re-check every claim in the PR description (counts, coverage, call sites)
+  independently.
 - **Human gate**: human verification is the final gate. If a human determines
   the change does not pass, publish a public review explaining why and close
   the pull request; never close it silently.

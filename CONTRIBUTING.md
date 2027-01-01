@@ -9,6 +9,7 @@ This document describes the branch, commit, review, versioning, and release conv
 - Commit messages use imperative English with common prefixes: `feat:`, `fix:`, `docs:`, `test:`, `tools:`, `ci:`, `chore:`, `merge:`.
 - Every commit and merge commit must be GPG-signed; never bypass signing (no `--no-verify`, no skipping options). Annotated release tags are signed as well.
 - If signing fails with GnuPG agent/keyboxd errors (`Input/output error`, timeouts), run `gpgconf --kill gpg-agent keyboxd` and retry; `python tools/devtool.py gpg-health` checks the environment.
+- Trusted maintainer commit-signing fingerprints live in `.github/gpg-allowed-signers` and are imported for CI from `.github/gpg-public-key.asc`. External contributors must register a GPG key in advance: provide the ASCII-armored public key and confirm its full fingerprint out of band with the maintainer; the maintainer verifies it and merges a signed PR adding the key to `.github/gpg-public-key.asc` and its fingerprint to `.github/gpg-allowed-signers` on `main` before CI can verify contributor commits. GitHub merge commits are accepted through the web-flow key, and Dependabot commits may use web-flow or an allowlisted maintainer key; ordinary non-merge commits must be signed by an allowlisted key. See `docs/security-posture.md` for the full policy and verification commands.
 - Behavior or feature changes add matching English and Chinese `[Unreleased]` entries in `CHANGELOG.md` / `CHANGELOG.zh-CN.md` before merge, keeping category order and bullet counts identical.
 
 ## Pull requests and review
@@ -26,7 +27,7 @@ This document describes the branch, commit, review, versioning, and release conv
   ```powershell
   python tools/release.py verify
   python tools/devtool.py check-text
-  python tools/devtool.py check-signatures --base main
+  python tools/devtool.py check-signatures --crypto --mode pr --base main --allowed-signers-file .github/gpg-allowed-signers
   ```
   plus the full test suite below. The PR template lists the checks to confirm.
 
@@ -82,7 +83,7 @@ python tools/release.py tag 0.1.0-beta.2
 
 ## Security
 
-Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/ProgrammerMAX114514/qfs/security/advisories/new), never in public issues. See [SECURITY.md](SECURITY.md) for supported versions, scope, and reporting details.
+Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/ProgrammerMAX114514/qfs/security/advisories/new), never in public issues. See [SECURITY.md](SECURITY.md) for supported versions, scope, and reporting details, and [docs/security-posture.md](docs/security-posture.md) for deployment boundaries and the manual verification checklist.
 
 ---
 
@@ -97,6 +98,7 @@ Report vulnerabilities privately through [GitHub Security Advisories](https://gi
 - 提交信息采用英文祈使句，常用前缀：`feat:`、`fix:`、`docs:`、`test:`、`tools:`、`ci:`、`chore:`、`merge:`。
 - 所有提交与合并提交必须 GPG 签名，不提供跳过签名的选项（不绕过 `--no-verify` 等钩子）；release annotated tag 同样必须签名。
 - 若遇到 GnuPG 代理/keyboxd 故障（`Input/output error`、超时），先执行 `gpgconf --kill gpg-agent keyboxd` 再重试；可用 `python tools/devtool.py gpg-health` 检查环境。
+- 可信维护者提交签名指纹登记在 `.github/gpg-allowed-signers`，CI 从 `.github/gpg-public-key.asc` 导入公钥。外部贡献者须提前登记 GPG 密钥：提供 ASCII-armored 公钥并通过带外渠道向维护者确认完整指纹；维护者核验后，通过签名 PR 把公钥加入 `main` 的 `.github/gpg-public-key.asc`、把指纹加入 `.github/gpg-allowed-signers`，CI 才能验证该贡献者的提交。GitHub 生成的合并提交通过 web-flow 密钥接受，Dependabot 提交可使用 web-flow 或 allowlist 维护者密钥；普通非合并提交必须由 allowlist 中的密钥签名。完整策略与核验命令见 `docs/security-posture.md`。
 - 修改行为或功能时，在合并前补齐中英双语 `CHANGELOG.md` / `CHANGELOG.zh-CN.md` 的 `[Unreleased]` 对应分类条目，保持分类顺序与条目数量一致。
 
 ## Pull Request 与审查
@@ -114,7 +116,7 @@ Report vulnerabilities privately through [GitHub Security Advisories](https://gi
   ```powershell
   python tools/release.py verify
   python tools/devtool.py check-text
-  python tools/devtool.py check-signatures --base main
+  python tools/devtool.py check-signatures --crypto --mode pr --base main --allowed-signers-file .github/gpg-allowed-signers
   ```
   以及下方完整测试；PR 模板列出了需要确认的检查清单。
 
@@ -170,4 +172,4 @@ python tools/release.py tag 0.1.0-beta.2
 
 ## 安全
 
-请通过 [GitHub Security Advisories](https://github.com/ProgrammerMAX114514/qfs/security/advisories/new) 私密报告漏洞，不要发布公开 issue；受支持版本、范围与报告要求见 [SECURITY.md](SECURITY.md)。
+请通过 [GitHub Security Advisories](https://github.com/ProgrammerMAX114514/qfs/security/advisories/new) 私密报告漏洞，不要发布公开 issue；受支持版本、范围与报告要求见 [SECURITY.md](SECURITY.md)，部署边界与人工核验清单见 [docs/security-posture.md](docs/security-posture.md)。
