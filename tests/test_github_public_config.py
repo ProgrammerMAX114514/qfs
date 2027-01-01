@@ -94,6 +94,19 @@ def test_ci_workflow_contract() -> None:
     assert "contents: write" not in text
 
 
+def test_build_backend_and_build_group_are_pinned() -> None:
+    pyproject = tomllib.loads(_read("pyproject.toml"))
+    requires = pyproject["build-system"]["requires"]
+    assert requires == ["hatchling==1.33.0"]
+    build_group = pyproject["dependency-groups"]["build"]
+    assert "hatchling==1.33.0" in build_group
+    assert "pyinstaller==6.22.3" in build_group
+    lock = tomllib.loads(_read("uv.lock"))
+    versions = {package["name"]: package.get("version") for package in lock["package"]}
+    assert versions["hatchling"] == "1.33.0"
+    assert versions["pyinstaller"] == "6.22.3"
+
+
 def test_release_workflow_contract() -> None:
     text = _read(".github/workflows/release.yml")
     for needle in (
@@ -115,7 +128,7 @@ def test_release_workflow_contract() -> None:
         "MSYS2_ENV_CONV_EXCL",
         "tools/release.py verify --tag",
         "pytest -p no:cacheprovider",
-        "uv build --out-dir dist/python",
+        "uv build --no-build-isolation --out-dir dist/python",
         "tools/release.py verify --dist dist/python",
         "tools/build.py --dist-dir dist/app",
         "dist/app/single/qfs.exe",

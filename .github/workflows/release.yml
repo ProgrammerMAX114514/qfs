@@ -95,7 +95,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv build --out-dir dist/python
+          uv build --no-build-isolation --out-dir dist/python
           .venv/Scripts/python.exe tools/release.py verify --dist dist/python
 
       - name: Build standalone executables

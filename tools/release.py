@@ -23,6 +23,7 @@ import datetime as _dt
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -234,21 +235,52 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _is_link_or_reparse(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse)
+
+
+def _scan_dist_files(dist: Path) -> tuple[dict[str, Path], list[str]]:
+    """Return top-level regular files in *dist* and reject anything else."""
+    files: dict[str, Path] = {}
+    errors: list[str] = []
+    try:
+        entries = sorted(os.scandir(dist), key=lambda item: item.name)
+    except OSError as exc:
+        return {}, [f"无法读取构建产物目录：{exc}"]
+    for entry in entries:
+        name = entry.name
+        if name == "SHA256SUMS.txt":
+            continue
+        try:
+            st = os.lstat(entry.path)
+        except OSError as exc:
+            errors.append(f"无法读取构建产物条目 {name}：{exc}")
+            continue
+        if _is_link_or_reparse(st):
+            errors.append(f"构建产物不得包含链接或重解析点：{name}")
+        elif stat.S_ISDIR(st.st_mode):
+            errors.append(f"构建产物目录不得包含子目录：{name}")
+        elif not stat.S_ISREG(st.st_mode):
+            errors.append(f"构建产物目录包含非普通文件：{name}")
+        else:
+            files[name] = Path(entry.path)
+    return files, errors
+
+
 def compute_checksums(dist_dir: Path) -> list[tuple[str, str]]:
     """Return sorted ``(sha256, relative_posix_path)`` pairs for a directory."""
     dist = Path(dist_dir).expanduser().resolve()
     if not dist.is_dir():
         raise ReleaseError(f"校验和目录不存在：{dist}")
-    entries: list[tuple[str, str]] = []
-    for path in sorted(
-        dist.rglob("*"), key=lambda item: item.relative_to(dist).as_posix()
-    ):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(dist).as_posix()
-        if relative == "SHA256SUMS.txt":
-            continue
-        entries.append((_sha256_file(path), relative))
+    files, scan_errors = _scan_dist_files(dist)
+    if scan_errors:
+        raise ReleaseError("；".join(scan_errors))
+    entries = [
+        (_sha256_file(path), name) for name, path in sorted(files.items())
+    ]
     if not entries:
         raise ReleaseError(f"目录中没有文件可计算校验和：{dist}")
     return entries
@@ -267,18 +299,27 @@ def write_checksums(dist_dir: Path) -> Path:
 
 
 def verify_checksums(dist_dir: Path) -> list[str]:
-    """Verify an existing ``SHA256SUMS.txt`` against files in the directory."""
+    """Verify ``SHA256SUMS.txt`` and reject extra files, directories, links."""
     dist = Path(dist_dir).expanduser().resolve()
     target = dist / "SHA256SUMS.txt"
     errors: list[str] = []
     if not dist.is_dir():
         return [f"校验和目录不存在：{dist}"]
-    if not target.is_file():
+    try:
+        target_stat = os.lstat(target)
+    except FileNotFoundError:
         return [f"缺少校验和文件：{target}"]
+    except OSError as exc:
+        return [f"无法读取校验和文件：{target}：{exc}"]
+    if _is_link_or_reparse(target_stat):
+        return [f"校验和文件不得是链接或重解析点：{target}"]
+    if not stat.S_ISREG(target_stat.st_mode):
+        return [f"校验和文件不是普通文件：{target}"]
     try:
         text = _read_text(target)
     except ReleaseError as exc:
         return [str(exc)]
+    expected_entries: dict[str, str] = {}
     seen = 0
     for line_no, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -289,23 +330,36 @@ def verify_checksums(dist_dir: Path) -> list[str]:
             errors.append(f"SHA256SUMS.txt 第 {line_no} 行格式无效")
             continue
         expected, name = parts[0].lower(), parts[1].strip()
-        seen += 1
-        candidate = (dist / name).resolve()
-        try:
-            candidate.relative_to(dist)
-        except ValueError:
-            errors.append(f"SHA256SUMS.txt 条目越出目录：{name}")
+        if (
+            "/" in name
+            or "\\" in name
+            or name in (".", "..")
+            or name == "SHA256SUMS.txt"
+        ):
+            errors.append(f"校验和条目必须是顶层普通文件名：{name}")
             continue
-        if not candidate.is_file():
+        if name in expected_entries:
+            errors.append(f"SHA256SUMS.txt 包含重复条目：{name}")
+            continue
+        expected_entries[name] = expected
+        seen += 1
+    files, scan_errors = _scan_dist_files(dist)
+    errors.extend(scan_errors)
+    for name, expected in expected_entries.items():
+        path = files.get(name)
+        if path is None:
             errors.append(f"校验和条目对应文件缺失：{name}")
             continue
         try:
-            actual = _sha256_file(candidate)
+            actual = _sha256_file(path)
         except ReleaseError as exc:
             errors.append(str(exc))
             continue
         if actual != expected:
             errors.append(f"校验和不匹配：{name}")
+    for name in sorted(files):
+        if name not in expected_entries:
+            errors.append(f"存在未列入校验和的额外文件：{name}")
     if seen == 0 and not errors:
         errors.append("SHA256SUMS.txt 没有任何有效条目")
     return errors

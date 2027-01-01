@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -545,18 +546,16 @@ def test_checksums_write_and_verify_cli(tmp_path, capsys) -> None:
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "a.bin").write_bytes(b"alpha")
-    sub = dist / "sub"
-    sub.mkdir()
-    (sub / "b.txt").write_text("beta\n", encoding="utf-8")
+    (dist / "b.txt").write_text("beta\n", encoding="utf-8")
 
     entries = release_tool.compute_checksums(dist)
-    assert [name for _digest, name in entries] == ["a.bin", "sub/b.txt"]
+    assert [name for _digest, name in entries] == ["a.bin", "b.txt"]
     assert all(len(digest) == 64 for digest, _name in entries)
 
     code = release_tool.main(["checksums", "--dist", str(dist)])
     assert code == 0
     out = capsys.readouterr().out
-    assert "a.bin" in out and "sub/b.txt" in out
+    assert "a.bin" in out and "b.txt" in out
 
     code = release_tool.main(
         ["checksums", "--dist", str(dist), "--write"]
@@ -581,6 +580,56 @@ def test_checksums_write_and_verify_cli(tmp_path, capsys) -> None:
     assert any(
         "缺失" in item for item in release_tool.verify_checksums(dist)
     )
+
+
+def test_checksums_reject_extra_files_directories_links_and_paths(
+    tmp_path,
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "a.bin").write_bytes(b"alpha")
+    (dist / "b.txt").write_text("beta\n", encoding="utf-8")
+    release_tool.write_checksums(dist)
+    assert release_tool.verify_checksums(dist) == []
+
+    extra = dist / "extra.bin"
+    extra.write_bytes(b"extra")
+    errors = release_tool.verify_checksums(dist)
+    assert any("未列入校验和的额外文件" in item for item in errors)
+    extra.unlink()
+
+    subdir = dist / "nested"
+    subdir.mkdir()
+    (subdir / "inner.txt").write_text("inner\n", encoding="utf-8")
+    errors = release_tool.verify_checksums(dist)
+    assert any("子目录" in item for item in errors)
+    with pytest.raises(release_tool.ReleaseError, match="子目录"):
+        release_tool.compute_checksums(dist)
+    (subdir / "inner.txt").unlink()
+    subdir.rmdir()
+
+    sums_target = dist / "SHA256SUMS.txt"
+    sums_text = sums_target.read_text(encoding="utf-8")
+    sums_target.write_text(
+        sums_text + ("0" * 64) + "  nested/b.txt\n" + ("1" * 64) + "  a.bin\n",
+        encoding="utf-8",
+    )
+    errors = release_tool.verify_checksums(dist)
+    assert any("顶层普通文件名" in item for item in errors)
+    assert any("重复条目" in item for item in errors)
+    sums_target.write_text(sums_text, encoding="utf-8")
+    assert release_tool.verify_checksums(dist) == []
+
+    link = dist / "a.link"
+    try:
+        os.symlink(dist / "a.bin", link)
+    except (OSError, NotImplementedError):
+        return
+    try:
+        errors = release_tool.verify_checksums(dist)
+        assert any("链接" in item for item in errors)
+    finally:
+        link.unlink()
 
 
 def test_verify_repository_accepts_dist_dir(tmp_path, capsys) -> None:

@@ -15,9 +15,10 @@
 
 """Build standalone qfs executables (single-file and normal onedir).
 
-The build always runs in an isolated virtual environment managed by ``uv``
-and installs the project with its ``build`` dependency group (PyInstaller).
-The project ``.venv`` is never modified.
+The build always runs in an isolated virtual environment managed by ``uv``.
+Dependencies are installed with ``uv sync --frozen --no-dev --group build``
+against the committed lockfile (with hash verification) via
+``UV_PROJECT_ENVIRONMENT``; the project ``.venv`` is never modified.
 
 Outputs (default ``dist``)::
 
@@ -224,6 +225,8 @@ def _clean_tool_env() -> dict[str, str]:
         "PYTHONPATH",
         "PYTHONHOME",
         "PYTHONSTARTUP",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
         "QFS_TEST_DIR",
         "QFS_TEST_TMP",
         "QFS_AGENT_STATE_DIR",
@@ -386,21 +389,20 @@ def _prepare_build_environment(
     venv_python = venv_python_path(build_env)
     if not venv_python.is_file():
         raise BuildError(f"构建环境缺少 Python 解释器：{venv_python}")
+    sync_env = _clean_tool_env()
+    sync_env["UV_PROJECT_ENVIRONMENT"] = str(build_env.resolve())
     _run_checked(
         runner,
         [
             uv,
-            "pip",
-            "install",
-            "--python",
-            venv_python,
+            "sync",
+            "--frozen",
+            "--no-dev",
             "--group",
             BUILD_GROUP,
-            "-e",
-            repo_root,
         ],
         cwd=repo_root,
-        env=_clean_tool_env(),
+        env=sync_env,
     )
     return venv_python
 
