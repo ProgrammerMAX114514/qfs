@@ -311,3 +311,9 @@ def test_create_directories_revalidates_parent_chain(tmp_path) -> None:
             _remove_link(sub)
         if old.exists() and not sub.exists():
             old.rename(sub)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long-path normalization")
+def test_windows_long_path_missing_path_raises(tmp_path) -> None:
+    with pytest.raises(FileNotFoundError):
+        safeio.windows_long_path(tmp_path / "missing" / "payload.bin")

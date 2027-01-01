@@ -62,14 +62,22 @@ def test_trust_snapshot_digest_changes_and_fails_closed(tmp_path) -> None:
     empty = trusted.snapshot()
     assert empty.device_ids == frozenset()
     assert empty.allows(None) is False
+    empty_snapshot, empty_pems = trusted.snapshot_with_certs()
+    assert empty_snapshot.digest == empty.digest
+    assert empty_pems == ()
     trusted.add(client_a.cert_pem)
     first = trusted.snapshot()
     assert first.allows(client_a.device_id)
     assert first.digest != empty.digest
+    first_snapshot, first_pems = trusted.snapshot_with_certs()
+    assert first_snapshot.digest == trusted.snapshot().digest
+    assert set(first_pems) == {client_a.cert_pem}
     trusted.add(client_b.cert_pem)
     second = trusted.snapshot()
     assert second.digest != first.digest
     assert second.allows(client_b.device_id)
+    _second, second_pems = trusted.snapshot_with_certs()
+    assert set(second_pems) == {client_a.cert_pem, client_b.cert_pem}
     # Another instance sharing the state dir sees the updated snapshot.
     other = TrustedClients(agent_state)
     assert other.snapshot().digest == second.digest
@@ -88,6 +96,8 @@ def test_trust_snapshot_digest_changes_and_fails_closed(tmp_path) -> None:
     assert excinfo.value.code == "trust_error"
     with pytest.raises(RemoteError):
         trusted.snapshot()
+    with pytest.raises(RemoteError):
+        trusted.snapshot_with_certs()
 
 
 def test_revoke_closes_active_session_but_keeps_other_clients(

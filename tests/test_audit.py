@@ -473,3 +473,21 @@ def test_audit_lock_timeout(tmp_path) -> None:
             locked_audit.write(operation="wait", result="ok")
     finally:
         holder.wait(timeout=20)
+
+
+def test_audit_line_encoding_keeps_unsorted_order(tmp_path) -> None:
+    # On-disk lines and offset accounting use insertion order; only MACs use
+    # the sorted canonical form.
+    record = {"z": 1, "a": 2}
+    assert audit_module._encode_record_line(record) == b'{"z":1,"a":2}\n'
+    assert audit_module._canonical(record) == b'{"a":2,"z":1}'
+
+    state = tmp_path / "state"
+    audit = AuditLog(state)
+    audit.write(operation="op", result="ok", device="device-x")
+    raw = audit.path.read_bytes()
+    parsed = json.loads(raw.decode("utf-8"))
+    assert raw == audit_module._encode_record_line(parsed)
+    verification = audit.verify()
+    assert verification.current_records == 1
+    assert verification.last_seq == 1

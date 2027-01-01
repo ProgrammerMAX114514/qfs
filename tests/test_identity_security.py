@@ -84,7 +84,10 @@ def test_non_acl_volume_and_icacls_failures_fail_closed(tmp_path, monkeypatch) -
     backend = _install_backend(monkeypatch, _Backend(accepted=False))
     with pytest.raises(RemoteError) as excinfo:
         ensure_private_dir(state)
-    assert "ACL" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "ACL" in message
+    assert "NTFS" in message
+    assert "QFS_AGENT_STATE_DIR" in message
     assert not state.exists()
     assert backend.calls == []
 

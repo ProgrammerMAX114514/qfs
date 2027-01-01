@@ -635,8 +635,7 @@ class AgentServer:
                 self._workers.discard(threading.current_thread())
 
     def _get_ssl_context(self) -> ssl.SSLContext:
-        snapshot = self.trusted.snapshot()
-        pems = tuple(self.trusted.cert_pems())
+        snapshot, pems = self.trusted.snapshot_with_certs()
         token = bytes.fromhex(snapshot.digest)
         with self._context_lock:
             if self._ssl_context is not None and self._ssl_token == token:
@@ -792,7 +791,8 @@ class AgentServer:
                         exc=exc,
                     )
                 return
-            record.client_id = client_id
+            if not self._registry.set_client_id(record, client_id):
+                return
             self._registry.set_transport(record, transport)
             self._registry.touch(record)
             log_event(

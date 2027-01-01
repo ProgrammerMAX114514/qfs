@@ -126,11 +126,25 @@ def _is_hex64(value: object) -> bool:
 
 
 def _canonical(payload: dict[str, Any]) -> bytes:
+    # MACs are computed over this sorted-key canonical form. On-disk lines and
+    # offset accounting deliberately use _encode_record_line (unsorted keys);
+    # never swap the two, or existing chains stop verifying.
     return json.dumps(
         payload,
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
+    ).encode("utf-8")
+
+
+def _encode_record_line(record: dict[str, Any]) -> bytes:
+    """Serialize one audit record for disk and offset accounting.
+
+    Appends and ``_verify_records_chain`` offset calculation must both use
+    this exact non-sorted encoding (``sort_keys`` is only for MACs).
+    """
+    return (
+        json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
     ).encode("utf-8")
 
 
@@ -581,10 +595,7 @@ class AuditLog:
         )
         mac = _sign_record(self._key, body)
         record = {**body, "mac": mac}
-        line = (
-            json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-            + "\n"
-        ).encode("utf-8")
+        line = _encode_record_line(record)
         self._append_line_locked(line)
         self._write_head_locked(
             _Head(
@@ -687,16 +698,7 @@ class AuditLog:
                         error=f"{label}: HMAC mismatch at seq {seq}"
                     )
                 )
-            encoded_len = (
-                len(
-                    json.dumps(
-                        record,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                )
-                + 1
-            )
+            encoded_len = len(_encode_record_line(record))
             offset += encoded_len
             ends.append((record, offset))
             expected_seq += 1
@@ -1041,14 +1043,7 @@ class AuditLog:
                 )
                 mac = _sign_record(self._key, body)
                 record = {**body, "mac": mac}
-                line = (
-                    json.dumps(
-                        record,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                    + "\n"
-                ).encode("utf-8")
+                line = _encode_record_line(record)
                 self._append_line_locked(line)
                 new_head = _Head(
                     seq=prev_seq + 1,
