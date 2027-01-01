@@ -60,8 +60,8 @@ gh api repos/ProgrammerMAX114514/qfs/actions/workflows --jq '.workflows[] | {nam
   | --- | --- | --- |
   | `actions/checkout` | `v7` | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
   | `astral-sh/setup-uv` | `v10.4.2` | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` |
-  | `actions/upload-artifact` | `v6.0.0` | `b7c566a772e6b6bfb58ed0dc250532a479d7789f` |
-  | `actions/download-artifact` | `v6.0.0` | `018cc2cf5baa6db3ef3c5f8a56943fffe632ef53` |
+  | `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+  | `actions/download-artifact` | `v8.0.2` | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 
 - **最小权限**：CI 工作流顶层 `permissions: contents: read`；Release 顶层 `contents: read`，仅 `publish` job 拥有 `contents: write`。
 - **Release 构建/发布拆分**：`build` job（Windows，只读）校验签名 tag 与文档、运行测试、构建 wheel/sdist 与 PyInstaller 产物、生成并校验 `SHA256SUMS.txt`、上传 `qfs-release-assets` 与 `qfs-release-body` 工件；`publish` job（Ubuntu，`contents: write`）下载工件、用 `sha256sum -c SHA256SUMS.txt` 复核，再执行 `gh release create --verify-tag`（tag 含 `-` 时追加 `--prerelease`）。释放资产只允许顶层普通文件，校验和验证拒绝额外文件、子目录、链接/重解析点、重复或非顶层条目。
