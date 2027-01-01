@@ -30,8 +30,9 @@ from pathlib import Path
 
 from spake2.spake2 import SPAKE2_A, SPAKE2_B, SPAKEError
 
-from qfs.errors import ProtocolError, RemoteError, UsageError
+from qfs.errors import ProtocolError, QfsError, RemoteError, UsageError
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.identity import (
     DeviceIdentity,
     Peer,
@@ -489,6 +490,12 @@ def server_pair_handshake(
                 if invitations.allow_malformed(source)
                 else "rate_limited"
             )
+            log_event(
+                "warning",
+                "net.pairing",
+                "pair.malformed",
+                reason=reply,
+            )
             _send_pair_error(transport, reply)
             return PairingOutcome(False, error_code=reply)
 
@@ -528,7 +535,14 @@ def server_pair_handshake(
 
             client_cert = x509.load_pem_x509_certificate(client_cert_pem)
             validate_device_certificate(client_cert)
-        except Exception:
+        except (ValueError, QfsError) as exc:
+            log_event(
+                "warning",
+                "net.pairing",
+                "pair.invalid_certificate",
+                side="server",
+                exc=exc,
+            )
             return malformed("invalid_certificate")
         client_fp = certificate_fingerprint(certificate_der(client_cert))
         reserve_error = invitations.reserve_attempt(
@@ -550,8 +564,15 @@ def server_pair_handshake(
         )
         try:
             key = spake.finish(pake_client)
-        except (SPAKEError, Exception):
+        except (SPAKEError, ValueError, TypeError) as exc:
             # Malformed PAKE encoding is refunded and only rate limited.
+            log_event(
+                "warning",
+                "net.pairing",
+                "pair.pake_failed",
+                side="server",
+                exc=exc,
+            )
             invitations.release_attempt(
                 invitation_id, source=source, failed=False
             )
@@ -675,7 +696,14 @@ def pair_with_agent(
         pake_client = spake.start()
         try:
             key = spake.finish(pake_server)
-        except (SPAKEError, Exception) as exc:
+        except (SPAKEError, ValueError, TypeError) as exc:
+            log_event(
+                "warning",
+                "net.pairing",
+                "pair.pake_failed",
+                side="client",
+                exc=exc,
+            )
             raise RemoteError(tr("配对握手校验失败。")) from exc
         transcript = _pair_transcript(
             invitation_id=invitation_id,
@@ -714,11 +742,20 @@ def pair_with_agent(
             raise RemoteError(
                 tr("远端配对确认无效，可能遭遇中间人攻击。")
             )
-        return peers.add(
+        peer = peers.add(
             cert_pem=server_cert_pem,
             host=host,
             port=port,
             name=name or host,
         )
+        log_event(
+            "info",
+            "net.pairing",
+            "pair.completed",
+            device_id=peer.id,
+            host=host,
+            port=port,
+        )
+        return peer
     finally:
         transport.close()

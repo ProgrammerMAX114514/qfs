@@ -181,11 +181,24 @@ def test_build_artifacts_both_variants_isolated_and_cleaned(tmp_path) -> None:
     commands = [command for command, _kwargs in runner.calls]
     venv_calls = [c for c in commands if Path(c[0]).name == uv.name]
     assert any(c[1] == "venv" for c in venv_calls)
-    pip_calls = [c for c in venv_calls if c[1] == "pip"]
-    assert len(pip_calls) == 1
-    assert "--group" in pip_calls[0]
-    assert pip_calls[0][pip_calls[0].index("--group") + 1] == "build"
-    assert "-e" in pip_calls[0]
+    sync_calls = [c for c in venv_calls if c[1] == "sync"]
+    assert len(sync_calls) == 1
+    sync_command = sync_calls[0]
+    assert "--frozen" in sync_command
+    assert "--no-dev" in sync_command
+    assert "--group" in sync_command
+    assert sync_command[sync_command.index("--group") + 1] == "build"
+    assert not any(c[1] == "pip" for c in venv_calls)
+    sync_kwargs = next(
+        kwargs
+        for command, kwargs in runner.calls
+        if command[0].endswith(("uv.exe", "uv"))
+        and len(command) > 1
+        and command[1] == "sync"
+    )
+    assert sync_kwargs["env"]["UV_PROJECT_ENVIRONMENT"] == str(
+        env_dir.resolve()
+    )
     pyinstaller_calls = [
         c for c in commands if "-m" in c and "PyInstaller" in c
     ]

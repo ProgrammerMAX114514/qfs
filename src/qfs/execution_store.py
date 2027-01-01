@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from qfs.fs import api_path, ensure_state_subdir
-from qfs.models import Entry, EntryKind
+from qfs.models import Entry
 
 _RECORD_NAME = re.compile(r"^[0-9a-f]{16,32}\.sqlite3$")
 _BATCH_ENTRIES = 32

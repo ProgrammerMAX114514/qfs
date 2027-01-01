@@ -35,7 +35,7 @@ uv run python -m tools <工具> [参数...]
 
 ## `tools/build.py`
 
-通过 `uv` 在 `.workbuddy/build-venv` 创建隔离构建环境（安装项目与 `build` 依赖组，固定 `pyinstaller==6.22.3`），构建并在隔离 PATH 下冒烟验证：
+通过 `uv` 在 `.workbuddy/build-venv` 创建隔离构建环境，并用 `UV_PROJECT_ENVIRONMENT` + `uv sync --frozen --no-dev --group build` 按 `uv.lock` 哈希安装项目与 `build` 依赖组（固定 `hatchling==1.33.0`、`pyinstaller==6.22.3`），构建并在隔离 PATH 下冒烟验证：
 
 - 产物：`dist/single/qfs.exe`（单文件）、`dist/normal/qfs/qfs.exe` + `_internal/`（普通目录版）。
 - 输出每项大小与 SHA-256；`dist/` 不提交。
@@ -64,7 +64,7 @@ python tools/release.py tag TAG
 ```
 
 - `verify`：校验唯一版本源、`pyproject.toml` 动态版本、双语 CHANGELOG/发布说明、README 版本行与 SECURITY 受支持版本表；`--tag` 额外校验 annotated tag、GPG 签名、指向 HEAD 与干净工作树；`--dist DIR` 额外校验目录中 `qfs` wheel/sdist 的文件名与内嵌元数据版本。
-- `checksums`：对 `--dist DIR` 内文件计算 SHA-256（按相对路径排序输出）；`--write` 原子写入 `SHA256SUMS.txt`；`--check` 校验已有 `SHA256SUMS.txt`（缺失、格式错误、哈希不匹配均报错）。
+- `checksums`：对 `--dist DIR` 内顶层普通文件计算 SHA-256（按路径排序输出）；`--write` 原子写入 `SHA256SUMS.txt`；`--check` 校验已有 `SHA256SUMS.txt`，拒绝额外文件、子目录、链接/重解析点、重复或非顶层清单条目、缺失/格式错误/哈希不匹配，以及非普通校验和文件。
 - `prepare`：把双语 `[Unreleased]` 迁移为新版本节，并生成双语发布说明骨架（不覆盖已有文件）。
 - `tag`：在前置条件满足时用 `git tag -s <tag> -m "qfs <tag>"` 创建签名 annotated tag，仅本地创建。
 
@@ -97,14 +97,14 @@ python tools/make_demo_tree.py --root R:/qfs-resume-demo --clean
 python tools/devtool.py status [--json]
 python tools/devtool.py merged-branches [--base main] [--prune --yes]
 python tools/devtool.py check-text [--path PATH ...] [--max-reports N]
-python tools/devtool.py check-signatures [--base REV] [--limit N] [--crypto]
+python tools/devtool.py check-signatures [--base REV] [--limit N] [--crypto] [--mode pr|main --base REV --allowed-signers-file PATH]
 python tools/devtool.py gpg-health [--gpg PATH] [--gpgconf PATH]
 ```
 
 - `status`：当前分支、HEAD 与提交主题、工作树改动数、上游领先/落后、最近 tag、已合并/未合并到 HEAD 的本地分支；`--json` 便于脚本处理。
 - `merged-branches`：列出已合并到 `--base`（默认 `main`）的其他本地分支；默认 dry-run，不删除任何分支。`--prune` 必须同时给 `--yes` 才执行 `git branch -d`，且跳过当前分支与基准分支。
 - `check-text`：只读检查（不修改文件）。默认检查 `git ls-files` 跟踪的文件，可用 `--path` 只查指定文件/目录。规则：有效 UTF-8、无 BOM、无孤立 CR、不混合 CRLF/LF、无尾随空白、非空文件以换行结尾；二进制（前 8 KiB 含 NUL）跳过。发现问题返回 `1` 并列出文件与原因。
-- `check-signatures`：通过 `git cat-file commit` 读取提交对象头部判断是否存在 `gpgsig`/`gpgsig-sha256` 头（避免 `git log --format=%G?` 在部分 GnuPG 环境下挂起）；`--base REV` 只检查 `REV..HEAD`；`--crypto` 额外对带签名提交运行 `git verify-commit`（会调用 GPG）。有未签名或校验失败的提交返回 `1`。
+- `check-signatures`：通过 `git cat-file commit` 读取提交对象头部判断是否存在 `gpgsig`/`gpgsig-sha256` 头（避免 `git log --format=%G?` 在部分 GnuPG 环境下挂起）；`--base REV` 只检查 `REV..HEAD`；`--crypto` 额外对带签名提交运行 `git verify-commit --raw` 并解析 `VALIDSIG` 指纹。严格模式（`--mode pr|main --base REV --allowed-signers-file PATH`，需同时 `--crypto`）要求维护者指纹命中 allowlist；GitHub web-flow 硬编码指纹（旧 `5DE3…EB23` 与当前 `9684…2194`）仅允许用于合并提交（≥2 parents）或 Dependabot 提交；allowlist 缺失/为空/格式错误或指纹不符均返回 `1`。`main` 模式确保 HEAD 被覆盖。
 - `gpg-health`：检查 `gpg --version` 与 `gpgconf --check-programs`；默认自动查找 `gpg`（含 Windows 常见安装路径）与同目录 `gpgconf`。失败时给出恢复提示：`gpgconf --kill gpg-agent keyboxd` 后重试。
 
 ## 测试

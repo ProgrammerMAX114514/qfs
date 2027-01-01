@@ -225,7 +225,9 @@ class _CpuSampler:
             return None
         if not ok:
             return None
-        to_int = lambda ft: (ft.high << 32) | ft.low
+        def to_int(ft):
+            return (ft.high << 32) | ft.low
+
         idle_v = to_int(idle)
         total_v = to_int(kernel) + to_int(user)
         previous = self._previous

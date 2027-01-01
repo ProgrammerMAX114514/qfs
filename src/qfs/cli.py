@@ -34,6 +34,7 @@ from qfs.i18n import (
     set_language,
     tr,
 )
+from qfs.log import log_event
 from qfs.models import Role
 from qfs.net.uri import is_remote_uri
 from qfs.output import ColorMode, Console
@@ -379,6 +380,19 @@ def build_parser(
         action="store_true",
         help=tr("不启用翻页器，直接输出计划"),
     )
+    plan_cmd.add_argument(
+        "--require-trusted-snapshot",
+        action="store_true",
+        help=tr(
+            "要求导入快照的签名设备当前仍可信"
+            "（实时核对本机身份与已配对设备）"
+        ),
+    )
+    plan_cmd.add_argument(
+        "--reject-expired-snapshot",
+        action="store_true",
+        help=tr("拒绝使用已过期的导入快照"),
+    )
     _add_color_option(plan_cmd, top=False)
     _add_language_option(plan_cmd, top=False)
 
@@ -622,6 +636,19 @@ def build_parser(
     snapshot_import.add_argument(
         "file", metavar="FILE", help=tr("已导出的 .qfsnap 文件路径")
     )
+    snapshot_import.add_argument(
+        "--require-trusted-snapshot",
+        action="store_true",
+        help=tr(
+            "要求导入快照的签名设备当前仍可信"
+            "（实时核对本机身份与已配对设备）"
+        ),
+    )
+    snapshot_import.add_argument(
+        "--reject-expired-snapshot",
+        action="store_true",
+        help=tr("拒绝导入已过期的快照"),
+    )
     add_nested(
         snapshot_sub,
         "list",
@@ -772,9 +799,21 @@ def _command_plan(args: argparse.Namespace, console: Console) -> int:
             delete=args.delete,
             no_pager=args.no_pager,
             console=console,
+            require_trusted_snapshot=args.require_trusted_snapshot,
+            reject_expired_snapshot=args.reject_expired_snapshot,
         )
-    src_loaded = load_plan_input(args.src, Role.SRC)
-    dst_loaded = load_plan_input(args.dst, Role.DST)
+    src_loaded = load_plan_input(
+        args.src,
+        Role.SRC,
+        require_trusted=args.require_trusted_snapshot,
+        reject_expired=args.reject_expired_snapshot,
+    )
+    dst_loaded = load_plan_input(
+        args.dst,
+        Role.DST,
+        require_trusted=args.require_trusted_snapshot,
+        reject_expired=args.reject_expired_snapshot,
+    )
     warning_lines: list[str] = []
     if src_loaded is not None:
         src_snapshot, _signed, src_record = src_loaded
@@ -971,27 +1010,52 @@ def main(argv: Sequence[str] | None = None) -> int:
             if saved_no_color is not None:
                 os.environ["NO_COLOR"] = saved_no_color
     console.color_mode = ColorMode(getattr(args, "color", "auto"))
+    command_name = getattr(args, "command", None)
+    log_event("debug", "qfs.cli", "command.start", command=command_name)
     try:
         if args.command == "sync":
-            return _command_sync(args, console)
-        if args.command == "hash":
-            return _command_hash(args, console)
-        if args.command == "plan":
-            return _command_plan(args, console)
-        if args.command == "agent":
-            return _command_agent(args, console)
-        if args.command == "pair":
-            return _command_pair(args, console)
-        if args.command == "peer":
-            return _command_peer(args, console)
-        if args.command == "wizard":
-            return _command_wizard(args, console)
-        if args.command == "snapshot":
-            return run_snapshot_command(args, console)
-        raise UsageError(tr("未知命令：{command}").format(command=args.command))
+            result = _command_sync(args, console)
+        elif args.command == "hash":
+            result = _command_hash(args, console)
+        elif args.command == "plan":
+            result = _command_plan(args, console)
+        elif args.command == "agent":
+            result = _command_agent(args, console)
+        elif args.command == "pair":
+            result = _command_pair(args, console)
+        elif args.command == "peer":
+            result = _command_peer(args, console)
+        elif args.command == "wizard":
+            result = _command_wizard(args, console)
+        elif args.command == "snapshot":
+            result = run_snapshot_command(args, console)
+        else:
+            raise UsageError(tr("未知命令：{command}").format(command=args.command))
+        log_event(
+            "debug",
+            "qfs.cli",
+            "command.finish",
+            command=command_name,
+            exit_code=result,
+        )
+        return result
     except QfsError as exc:
+        log_event(
+            "warning",
+            "qfs.cli",
+            "command.failed",
+            command=command_name,
+            error_code=getattr(exc, "code", None),
+            exc=exc,
+        )
         console.error(tr("错误：{message}").format(message=exc))
         return exc.exit_code
     except KeyboardInterrupt:
+        log_event(
+            "warning",
+            "qfs.cli",
+            "command.interrupted",
+            command=command_name,
+        )
         console.error(tr("错误：已中断。"))
         return 130

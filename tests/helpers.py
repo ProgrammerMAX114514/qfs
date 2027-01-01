@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import blake3
@@ -21,6 +22,7 @@ import blake3
 from qfs.exclude import ExcludeRules
 from qfs.fs import make_path_key
 from qfs.models import Entry, EntryKind, HashSnapshot, Role, TransferItem
+from qfs.pathprofiles import default_profile
 
 
 def entry(
@@ -76,4 +78,68 @@ def write_file(root: Path, rel_path: str, data: bytes, mtime_ns: int | None = No
         import os
 
         os.utime(path, ns=(mtime_ns, mtime_ns))
+    return path
+
+
+def write_v1_table(
+    root: Path,
+    role: Role,
+    entries: list[Entry],
+    *,
+    rules: ExcludeRules | None = None,
+) -> Path:
+    """Write a legacy schema-v1 table for rebuild/error compatibility tests."""
+    active_rules = rules or ExcludeRules(())
+    state = root / ".qfs"
+    state.mkdir(parents=True, exist_ok=True)
+    path = state / f"hashes-{role.value}.sqlite3"
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE entries (
+                path_key TEXT PRIMARY KEY,
+                rel_path TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL CHECK (kind IN ('file', 'dir', 'special')),
+                size INTEGER,
+                mtime_ns INTEGER,
+                digest BLOB
+            );
+            """
+        )
+        meta_rows = [
+            ("schema_version", "1"),
+            ("role", role.value),
+            ("qfs_version", "0.1.0b2"),
+            ("created_ns", "1"),
+            ("rules_json", active_rules.canonical_json),
+            ("rules_sha256", active_rules.digest),
+            ("path_profile", default_profile().name),
+        ]
+        conn.executemany(
+            "INSERT INTO meta(key, value) VALUES (?, ?)", meta_rows
+        )
+        conn.executemany(
+            "INSERT INTO entries"
+            " (path_key, rel_path, kind, size, mtime_ns, digest)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    item.path_key,
+                    item.rel_path,
+                    item.kind.value,
+                    item.size,
+                    item.mtime_ns,
+                    item.digest,
+                )
+                for item in entries
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
     return path

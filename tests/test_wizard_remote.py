@@ -150,7 +150,7 @@ def _visible(app, selector: str) -> bool:
     try:
         widget = app.screen.query_one(selector)
         return widget.display and widget.region.width > 0 and widget.region.height > 0
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -167,7 +167,7 @@ def _label_text(widget: Label) -> str:
     try:
         content = widget.content
         return content.plain if hasattr(content, "plain") else str(content)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return ""
 
 
@@ -175,10 +175,10 @@ def _static_text(widget) -> str:
     try:
         content = widget.content
         return content.plain if hasattr(content, "plain") else str(content)
-    except Exception:
+    except Exception:  # noqa: BLE001
         try:
             return str(widget.render())
-        except Exception:
+        except Exception:  # noqa: BLE001
             return ""
 
 

@@ -34,6 +34,7 @@ from qfs.errors import (
 from qfs.exclude import ExcludeRules
 from qfs.fs import _stat_is_reparse, api_path, fs_join
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.models import Entry, EntryKind, HashSnapshot
 from qfs.net.client import RemoteSession, remote_error_from_code
 from qfs.net.protocol import (
@@ -469,7 +470,15 @@ class RemoteExecution:
                                 )
                             except (RemoteError, CancelledError):
                                 raise
-                            except Exception as exc:
+                            except (OSError, ValueError, TypeError) as exc:
+                                log_event(
+                                    "warning",
+                                    "net.execution_client",
+                                    "file.send_failed",
+                                    rel_path=entry.rel_path,
+                                    stream_id=channel.stream_id,
+                                    exc=exc,
+                                )
                                 raise TransferError(
                                     tr("向远端发送数据失败：{error}").format(
                                         error=exc
@@ -499,12 +508,28 @@ class RemoteExecution:
                 completed = True
                 if control is not None and token is not None:
                     control.clear_retry(token)
+                log_event(
+                    "debug",
+                    "net.execution_client",
+                    "file.uploaded",
+                    rel_path=entry.rel_path,
+                    size=entry.size,
+                    attempts=attempt + 1,
+                )
                 return result
             except (
                 SourceChangedError,
                 CancelledError,
                 PermanentTransferError,
-            ):
+            ) as exc:
+                log_event(
+                    "info" if isinstance(exc, CancelledError) else "warning",
+                    "net.execution_client",
+                    "file.upload_aborted",
+                    rel_path=entry.rel_path,
+                    error_code=type(exc).__name__,
+                    exc=exc,
+                )
                 raise
             except RemoteError as exc:
                 if self._fatal is not None:
@@ -541,11 +566,26 @@ class RemoteExecution:
                                 payload=b"",
                             )
                         )
-                    except Exception:
-                        pass
+                    except (RemoteError, OSError) as exc:
+                        log_event(
+                            "debug",
+                            "net.execution_client",
+                            "file.cancel_send_failed",
+                            rel_path=entry.rel_path,
+                            stream_id=channel.stream_id,
+                            exc=exc,
+                        )
                 self._drop_channel(channel.stream_id)
         if control is not None and token is not None:
             control.clear_retry(token)
+        log_event(
+            "warning",
+            "net.execution_client",
+            "file.upload_failed",
+            rel_path=entry.rel_path,
+            attempts=retries + 1,
+            exc=last_error,
+        )
         raise TransferError(
             tr("{path}: 重试 {retries} 次后仍失败：{error}").format(
                 path=entry.rel_path,
@@ -617,6 +657,18 @@ def _entry_from_wire(raw: dict[str, Any]) -> Entry:
         digest = bytes.fromhex(digest_text) if digest_text else None
         if digest is not None and len(digest) != 32:
             raise ValueError
+        ctime_ns = raw.get("ctime_ns")
+        if ctime_ns is not None and (
+            not isinstance(ctime_ns, int) or isinstance(ctime_ns, bool)
+        ):
+            raise ValueError
+        file_id = raw.get("file_id")
+        if file_id is not None and (
+            not isinstance(file_id, str)
+            or not file_id
+            or len(file_id) > 256
+        ):
+            raise ValueError
         return Entry(
             rel_path=rel_path,
             path_key=path_key,
@@ -624,6 +676,8 @@ def _entry_from_wire(raw: dict[str, Any]) -> Entry:
             size=size,
             mtime_ns=mtime_ns,
             digest=digest,
+            ctime_ns=ctime_ns,
+            file_id=file_id,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise RemoteError(tr("远端响应格式无效。")) from exc

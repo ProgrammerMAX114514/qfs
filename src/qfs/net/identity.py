@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import math
 import os
 import secrets
 import stat
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -36,6 +38,10 @@ from qfs.errors import RemoteError, UsageError
 from qfs.i18n import tr
 
 _IDENTITY_DIR = "identity"
+DEFAULT_IDENTITY_VALIDITY_DAYS = 730
+MAX_IDENTITY_VALIDITY_DAYS = 3650
+IDENTITY_EXPIRY_WARNING_DAYS = 30
+IDENTITY_VALIDITY_ENV = "QFS_IDENTITY_VALIDITY_DAYS"
 
 
 def _default_state_root(env_name: str, leaf: str) -> Path:
@@ -267,26 +273,117 @@ def cert_pem_fingerprint(pem: bytes) -> str:
     return certificate_fingerprint(cert_pem_to_der(pem))
 
 
-def validate_device_certificate(cert: x509.Certificate) -> None:
-    if not isinstance(cert.public_key(), ed25519.Ed25519PublicKey):
-        raise RemoteError(tr("设备证书必须使用 Ed25519 公钥。"))
-    now = _now_utc()
+def _cert_validity_bounds(
+    cert: x509.Certificate,
+) -> tuple[_dt.datetime, _dt.datetime]:
     try:
         not_before = cert.not_valid_before_utc
         not_after = cert.not_valid_after_utc
     except AttributeError:  # pragma: no cover - older cryptography fallback
         not_before = cert.not_valid_before.replace(tzinfo=_dt.timezone.utc)
         not_after = cert.not_valid_after.replace(tzinfo=_dt.timezone.utc)
-    if now < not_before or now > not_after:
+    return not_before, not_after
+
+
+def identity_validity_days(validity_days: int | None = None) -> int:
+    """Return and validate the validity period for newly generated identities."""
+    if validity_days is None:
+        raw = os.environ.get(IDENTITY_VALIDITY_ENV, "").strip()
+        if raw:
+            try:
+                value = int(raw, 10)
+            except ValueError as exc:
+                raise RemoteError(
+                    tr(
+                        "设备证书有效期必须是 1 到 3650 之间的整数"
+                        "（QFS_IDENTITY_VALIDITY_DAYS）。"
+                    )
+                ) from exc
+        else:
+            value = DEFAULT_IDENTITY_VALIDITY_DAYS
+    else:
+        value = validity_days
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 1
+        or value > MAX_IDENTITY_VALIDITY_DAYS
+    ):
+        raise RemoteError(
+            tr(
+                "设备证书有效期必须是 1 到 3650 之间的整数"
+                "（QFS_IDENTITY_VALIDITY_DAYS）。"
+            )
+        )
+    return value
+
+
+def validate_device_certificate(
+    cert: x509.Certificate, *, now: _dt.datetime | None = None
+) -> None:
+    if not isinstance(cert.public_key(), ed25519.Ed25519PublicKey):
+        raise RemoteError(tr("设备证书必须使用 Ed25519 公钥。"))
+    current = _now_utc() if now is None else now
+    not_before, not_after = _cert_validity_bounds(cert)
+    if current < not_before or current > not_after:
         raise RemoteError(tr("设备证书不在有效期内。"))
     try:
         cert.verify_directly_issued_by(cert)
-    except Exception as exc:
+    except (InvalidSignature, ValueError, TypeError) as exc:
         raise RemoteError(tr("设备证书自签名校验失败。")) from exc
 
 
+def certificate_expiry_warning(
+    cert: x509.Certificate,
+    *,
+    device_id: str = "",
+    now: _dt.datetime | None = None,
+    warn_days: int = IDENTITY_EXPIRY_WARNING_DAYS,
+) -> str | None:
+    """Return a localized warning when a certificate is expired or near expiry."""
+    current = _now_utc() if now is None else now
+    _not_before, not_after = _cert_validity_bounds(cert)
+    remaining = not_after - current
+    date_text = not_after.astimezone(_dt.timezone.utc).strftime(
+        "%Y-%m-%d %H:%M UTC"
+    )
+    device_text = device_id or certificate_fingerprint(
+        certificate_der(cert)
+    )
+    if remaining <= _dt.timedelta(0):
+        return tr(
+            "警告：设备证书已过期（设备 {device_id}，到期时间 {date}）；"
+            "请重新配对或更换身份。"
+        ).format(device_id=device_text, date=date_text)
+    if remaining > _dt.timedelta(days=warn_days):
+        return None
+    days = max(1, math.ceil(remaining.total_seconds() / 86400))
+    return tr(
+        "警告：设备证书即将到期（设备 {device_id}，剩余 {days} 天，"
+        "到期时间 {date}）；qfs 不会自动轮换，请重新配对或更换身份。"
+    ).format(device_id=device_text, days=days, date=date_text)
+
+
+def cert_pem_expiry_warning(
+    cert_pem: bytes,
+    *,
+    device_id: str = "",
+    now: _dt.datetime | None = None,
+) -> str | None:
+    try:
+        cert = x509.load_pem_x509_certificate(cert_pem)
+    except ValueError:
+        return None
+    return certificate_expiry_warning(
+        cert, device_id=device_id, now=now
+    )
+
+
 def _load_cert_and_key(
-    cert_pem: bytes, key_pem: bytes
+    cert_pem: bytes,
+    key_pem: bytes,
+    *,
+    now: _dt.datetime | None = None,
 ) -> tuple[x509.Certificate, ed25519.Ed25519PrivateKey]:
     try:
         cert = x509.load_pem_x509_certificate(cert_pem)
@@ -295,7 +392,7 @@ def _load_cert_and_key(
         raise RemoteError(tr("设备身份文件格式无效。")) from exc
     if not isinstance(key, ed25519.Ed25519PrivateKey):
         raise RemoteError(tr("设备私钥必须使用 Ed25519。"))
-    validate_device_certificate(cert)
+    validate_device_certificate(cert, now=now)
     cert_public = cert.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
@@ -307,7 +404,11 @@ def _load_cert_and_key(
     return cert, key
 
 
-def _generate_identity_material() -> tuple[bytes, bytes]:
+def _generate_identity_material(
+    validity_days: int | None = None,
+    *,
+    now: _dt.datetime | None = None,
+) -> tuple[bytes, bytes]:
     key = ed25519.Ed25519PrivateKey.generate()
     public_raw = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
@@ -316,15 +417,16 @@ def _generate_identity_material() -> tuple[bytes, bytes]:
     subject = x509.Name(
         [x509.NameAttribute(NameOID.COMMON_NAME, f"qfs-device-{short_fp}")]
     )
-    now = _now_utc()
+    current = _now_utc() if now is None else now
+    days = identity_validity_days(validity_days)
     cert = (
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - _dt.timedelta(days=1))
-        .not_valid_after(now + _dt.timedelta(days=3650))
+        .not_valid_before(current - _dt.timedelta(days=1))
+        .not_valid_after(current + _dt.timedelta(days=days))
         .add_extension(
             x509.BasicConstraints(ca=True, path_length=0), critical=True
         )
@@ -382,9 +484,15 @@ def _identity_paths(state_dir: Path) -> tuple[Path, Path, Path]:
 
 
 def _build_identity(
-    state_dir: Path, cert_pem: bytes, key_pem: bytes, cert_path: Path, key_path: Path
+    state_dir: Path,
+    cert_pem: bytes,
+    key_pem: bytes,
+    cert_path: Path,
+    key_path: Path,
+    *,
+    now: _dt.datetime | None = None,
 ) -> DeviceIdentity:
-    cert, _key = _load_cert_and_key(cert_pem, key_pem)
+    cert, _key = _load_cert_and_key(cert_pem, key_pem, now=now)
     device_id = certificate_fingerprint(certificate_der(cert))
     return DeviceIdentity(
         device_id=device_id,
@@ -395,7 +503,9 @@ def _build_identity(
     )
 
 
-def load_identity(state_dir: Path) -> DeviceIdentity:
+def load_identity(
+    state_dir: Path, *, now: _dt.datetime | None = None
+) -> DeviceIdentity:
     _base, cert_path, key_path = _identity_paths(state_dir)
     if not cert_path.exists() or not key_path.exists():
         raise RemoteError(tr("缺少设备身份，请先初始化或完成配对。"))
@@ -405,10 +515,16 @@ def load_identity(state_dir: Path) -> DeviceIdentity:
         read_private_file(key_path),
         cert_path,
         key_path,
+        now=now,
     )
 
 
-def load_or_create_identity(state_dir: Path) -> DeviceIdentity:
+def load_or_create_identity(
+    state_dir: Path,
+    *,
+    validity_days: int | None = None,
+    now: _dt.datetime | None = None,
+) -> DeviceIdentity:
     _base, cert_path, key_path = _identity_paths(state_dir)
     cert_exists = cert_path.exists()
     key_exists = key_path.exists()
@@ -417,13 +533,17 @@ def load_or_create_identity(state_dir: Path) -> DeviceIdentity:
             tr("设备身份文件不完整：证书或私钥缺失。")
         )
     if not cert_exists:
-        cert_pem, key_pem = _generate_identity_material()
+        cert_pem, key_pem = _generate_identity_material(
+            validity_days, now=now
+        )
         write_private_file(cert_path, cert_pem)
         write_private_file(key_path, key_pem)
     else:
         cert_pem = read_private_file(cert_path)
         key_pem = read_private_file(key_path)
-    return _build_identity(state_dir, cert_pem, key_pem, cert_path, key_path)
+    return _build_identity(
+        state_dir, cert_pem, key_pem, cert_path, key_path, now=now
+    )
 
 
 def _device_selector_matches(device_id: str, selector: str) -> bool:
@@ -549,12 +669,17 @@ class TrustedClients:
     def cert_pems(self) -> list[bytes]:
         return [item.cert_pem for item in self.list()]
 
-    def add(self, cert_pem: bytes) -> TrustedClient:
+    def add(
+        self,
+        cert_pem: bytes,
+        *,
+        now: _dt.datetime | None = None,
+    ) -> TrustedClient:
         try:
             cert = x509.load_pem_x509_certificate(cert_pem)
         except ValueError as exc:
             raise RemoteError(tr("设备证书格式无效。")) from exc
-        validate_device_certificate(cert)
+        validate_device_certificate(cert, now=now)
         device_id = certificate_fingerprint(certificate_der(cert))
         record = {
             "cert_pem": cert_pem.decode("ascii"),
@@ -658,12 +783,13 @@ class PeerStore:
         host: str,
         port: int,
         name: str,
+        now: _dt.datetime | None = None,
     ) -> Peer:
         try:
             cert = x509.load_pem_x509_certificate(cert_pem)
         except ValueError as exc:
             raise RemoteError(tr("设备证书格式无效。")) from exc
-        validate_device_certificate(cert)
+        validate_device_certificate(cert, now=now)
         peer_id = certificate_fingerprint(certificate_der(cert))
         clean_name = name.strip()
         if not clean_name:

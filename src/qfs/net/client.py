@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 from qfs.errors import PortableError, RemoteError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.models import HashSnapshot, Role
 from qfs.net.dispatch import (
     Dispatcher,
@@ -32,6 +34,8 @@ from qfs.net.dispatch import (
 from qfs.net.identity import (
     Peer,
     PeerStore,
+    cert_pem_expiry_warning,
+    certificate_expiry_warning,
     client_state_dir,
     ensure_private_dir,
     load_or_create_identity,
@@ -63,6 +67,14 @@ __all__ = [
 ]
 
 DIR_LIST_PAGE_LIMIT = 1000
+_WARNED_EXPIRY: set[str] = set()
+
+
+def _warn_expiry_once(message: str | None) -> None:
+    if not message or message in _WARNED_EXPIRY:
+        return
+    _WARNED_EXPIRY.add(message)
+    print(message, file=sys.stderr, flush=True)
 
 
 class RemoteSession:
@@ -112,16 +124,47 @@ class RemoteSession:
         )
         peer = next((p for p in candidates if p.id == fingerprint), None)
         if peer is None:
+            log_event(
+                "warning",
+                "net.client",
+                "auth.peer_mismatch",
+                alias=target.alias,
+            )
             self.transport.close()
             raise RemoteError(
                 tr("远端证书与已配对设备不匹配。"), code="unpaired"
             )
         self.peer: Peer = peer
+        log_event(
+            "info",
+            "net.client",
+            "session.established",
+            alias=target.alias,
+            peer_id=peer.id,
+            device_id=self.identity.device_id,
+        )
+        _warn_expiry_once(
+            certificate_expiry_warning(
+                self.identity.certificate,
+                device_id=self.identity.device_id,
+            )
+        )
+        _warn_expiry_once(
+            cert_pem_expiry_warning(peer.cert_pem, device_id=peer.id)
+        )
         self.dispatcher = Dispatcher(self.transport, limits=self.limits)
         if negotiate:
             try:
                 self.dispatcher.negotiate()
-            except BaseException:
+            except BaseException as exc:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "session.negotiate_failed",
+                    alias=target.alias,
+                    peer_id=peer.id,
+                    exc=exc,
+                )
                 self.dispatcher.close()
                 raise
 
@@ -132,6 +175,13 @@ class RemoteSession:
         self.close()
 
     def close(self) -> None:
+        log_event(
+            "debug",
+            "net.client",
+            "session.closing",
+            alias=self.target.alias,
+            peer_id=self.peer.id,
+        )
         self.dispatcher.close()
 
     def call(

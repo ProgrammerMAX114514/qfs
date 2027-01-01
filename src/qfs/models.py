@@ -39,6 +39,8 @@ class Entry:
     size: int | None = None
     mtime_ns: int | None = None
     digest: bytes | None = None
+    ctime_ns: int | None = None
+    file_id: str | None = None
 
 
 @dataclass(slots=True)

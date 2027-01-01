@@ -84,7 +84,7 @@ def _heartbeat_type(message) -> bool:
         return False
     try:
         header, body = unpack_envelope(message.payload)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     return not body and header.get("type") == "heartbeat"
 

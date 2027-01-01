@@ -28,7 +28,6 @@ from qfs.control import TransferControl, _CpuSampler
 from qfs.errors import (
     CancelledError,
     PlanError,
-    QfsError,
     RemoteError,
     UsageError,
 )
@@ -36,6 +35,7 @@ from qfs.exclude import ExcludeRules
 from qfs.fs import validate_root
 from qfs.hashing import hash_root
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.terminal import sanitize_terminal_text
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
 from qfs.net.client import (
@@ -166,10 +166,17 @@ def plan_remote(
     delete: bool,
     no_pager: bool,
     console: Console,
+    require_trusted_snapshot: bool = False,
+    reject_expired_snapshot: bool = False,
 ) -> int:
     if is_remote_uri(src_arg):
         raise UsageError(tr("目前仅目标端支持远端 URI。"))
-    src_loaded = load_plan_input(src_arg, Role.SRC)
+    src_loaded = load_plan_input(
+        src_arg,
+        Role.SRC,
+        require_trusted=require_trusted_snapshot,
+        reject_expired=reject_expired_snapshot,
+    )
     prefix_lines: list[str] = []
     if src_loaded is not None:
         src_snapshot, _signed, src_record = src_loaded
@@ -442,8 +449,13 @@ def prepare_remote_sync(
                 if handler is not None:
                     try:
                         handler(header)
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        log_event(
+                            "warning",
+                            "remote_sync",
+                            "progress.callback_failed",
+                            exc=exc,
+                        )
 
             def run_remote_hash() -> None:
                 nonlocal remote_header, remote_error
@@ -457,7 +469,7 @@ def prepare_remote_sync(
                         jobs=options.jobs,
                         progress=on_remote_progress,
                     )
-                except BaseException as exc:
+                except Exception as exc:  # noqa: BLE001
                     remote_error = exc
                     cancel_bridge.set()
                 finally:
@@ -470,7 +482,7 @@ def prepare_remote_sync(
             )
             remote_thread.start()
             src_build: Any = None
-            local_error: BaseException | None = None
+            local_error: Exception | None = None
             try:
                 src_build = hash_root(
                     src,
@@ -481,15 +493,20 @@ def prepare_remote_sync(
                     progress=src_progress,
                     cancel_event=cancel_bridge,  # type: ignore[arg-type]
                 )
-            except BaseException as exc:
+            except Exception as exc:  # noqa: BLE001
                 local_error = exc
 
             if local_error is not None:
                 if not remote_done.is_set():
                     try:
                         session.close()
-                    except Exception:
-                        pass
+                    except Exception as close_exc:  # noqa: BLE001
+                        log_event(
+                            "debug",
+                            "remote_sync",
+                            "session.close_failed",
+                            exc=close_exc,
+                        )
                     remote_thread.join(timeout=5.0)
                 if isinstance(local_error, CancelledError):
                     externally_cancelled = (
@@ -529,8 +546,13 @@ def prepare_remote_sync(
                 if cancel_event is not None and cancel_event.is_set():
                     try:
                         session.close()
-                    except Exception:
-                        pass
+                    except Exception as close_exc:  # noqa: BLE001
+                        log_event(
+                            "debug",
+                            "remote_sync",
+                            "session.close_failed",
+                            exc=close_exc,
+                        )
                     remote_thread.join(timeout=5.0)
                     raise CancelledError(tr("已取消。"))
             if cancel_event is not None and cancel_event.is_set():
@@ -788,6 +810,13 @@ def _run_remote_transfer(
 
     if cancelled_run:
         summary = execution.abort() or {}
+        log_event(
+            "warning",
+            "remote_sync",
+            "remote.sync.cancelled",
+            alias=execution.alias if hasattr(execution, "alias") else None,
+            transferred=transferred,
+        )
         message = tr(
             "已取消；已完成文件保留，续传进度已保存，未执行镜像删除。"
         )
@@ -968,11 +997,24 @@ def sync_remote(
                 no_quarantine=no_quarantine,
             )
         ):
+            log_event(
+                "info",
+                "remote_sync",
+                "remote.delete.cancelled",
+            )
             raise CancelledError(tr("已取消删除；未修改目标。"))
     result = execute_remote_prepared(
         prepared,
         emit=console.message,
         console=console,
+    )
+    log_event(
+        "info",
+        "remote_sync",
+        "remote.sync.finished",
+        exit_code=result.exit_code,
+        transferred=result.transferred,
+        deleted=result.deleted,
     )
     return result.exit_code
 

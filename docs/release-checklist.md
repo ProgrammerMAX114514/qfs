@@ -4,7 +4,7 @@
 
 ## 发布前
 
-1. 确认 `main` 工作树干净，所有计划变更与测试已合并（经 PR 与 `@BuddyPRReviewer` 批准）。
+1. 确认 `main` 工作树干净，所有计划变更与测试已合并（经 PR 与 `@BuddyPRReviewer` 批准）；如 `docs/security-posture.md` 的人工/平台核验清单有条件执行，先完成并记录结果。
 2. 从 `main` 新建发布分支 `chore/release-<tag>`。
 3. 在 `src/qfs/__init__.py` 将 `__version__` 更新为目标规范版本（如 `0.1.0b2` 或 `0.1.1b0`）；运行 `uv lock` 并确认锁文件一致（无本地版本字段时 `uv lock --check` 应通过）；必要时运行 `uv sync --all-groups` 刷新 editable 元数据。
 4. 更新 `README.md` 英文版本行（`Current version: **<tag>** (canonical version \`<canonical>\`...)`）、`README.zh-CN.md` 中文版本行（`当前版本：**<tag>**（标准版本号 \`<canonical>\`...）`）与 `SECURITY.md` 受支持版本表（新增当前行，旧行标为已被取代/历史参考）。
@@ -32,7 +32,7 @@
     预期全部通过；失败修复后重新运行，不提交带失败测试的发布。
 11. 检查 `git diff --check`，提交发布准备变更（GPG 签名）。若 `main` 已启用分支保护，则推送发布分支并通过 PR 获批后合并（merge commit）：
     ```bat
-    python tools/devtool.py check-signatures --base main
+    python tools/devtool.py check-signatures --crypto --mode pr --base main --allowed-signers-file .github/gpg-allowed-signers
     ```
     提交到 `main` 必须经 `@BuddyPRReviewer` 批准（见 `docs/review-workflow.md`）；新推送会使旧批准失效。
 
@@ -53,7 +53,7 @@
     git push origin main
     git push origin <tag>
     ```
-    推送 tag 会触发 `.github/workflows/release.yml`：导入 `.github/gpg-public-key.asc` 校验 tag 签名，校验版本/文档，运行完整测试，构建 wheel/sdist 与两套 PyInstaller 可执行产物，生成 `SHA256SUMS.txt`，读取 `.github/release-notes/<tag>.md` 注入 `**Full Changelog**` compare 链接并创建 GitHub Release（tag 含 `-` 标为 prerelease）。不发布到 PyPI。
+    推送 tag 会触发 `.github/workflows/release.yml`（构建/发布拆分为两个 job）：只读 `build` job 用独立 keyring 导入 `.github/gpg-public-key.asc` 校验签名 tag 与版本文档，运行完整测试，构建 wheel/sdist（`uv build --no-build-isolation`）与两套 PyInstaller 产物，生成并校验仅含顶层普通文件的 `SHA256SUMS.txt`，读取 `.github/release-notes/<tag>.md` 注入 `**Full Changelog**` compare 链接并上传资产/正文工件；最小权限 `publish` job 下载工件、用 `sha256sum -c SHA256SUMS.txt` 复核后执行 `gh release create --verify-tag`（tag 含 `-` 时追加 `--prerelease`）。不发布到 PyPI。
 15. 观察 Release 工作流全绿，核对 GitHub Release：
     - 标题 `qfs <tag>`、prerelease 标记正确、正文含 `Full Changelog` 链接；
     - 资产包含 wheel/sdist、单文件 exe、普通目录 zip（含 `qfs.exe`、`_internal`、LICENSE、NOTICE、两份 README）与 `SHA256SUMS.txt`；
@@ -75,6 +75,7 @@
   - `required_pull_request_reviews`: `required_approving_review_count=1`、`require_code_owner_reviews=true`、`dismiss_stale_reviews=true`、`require_last_push_approval=true`
   - `enforce_admins=true`、`restrictions=null`、`required_linear_history=false`、`allow_force_pushes=false`、`allow_deletions=false`、`block_creations=false`、`required_conversation_resolution=false`
 - `@BuddyPRReviewer` 必须以 write 权限接受协作者邀请，CODEOWNERS 审查才生效。
+- CI 的 `Verify and test` 现包含 `ruff check src tests tools` 与严格提交签名校验（base allowlist + web-flow 规则）；所有工作流 action 固定完整 SHA，顶层权限为 `contents: read`。升级 action 时同步更新 workflow 注释、`.github/dependabot.yml` 与 `tests/test_github_public_config.py` 中的固定 SHA 断言。
 - 旧 tag（`0.1.0-beta`、`0.1.0-beta.1`）仅推送 ref，不回填 Release；从其后的新 tag 起由 `release.yml` 自动发布。`0.1.0-beta.2` 为首个由工作流自动发布的版本。
 
 ## 历史注意事项与踩坑记录

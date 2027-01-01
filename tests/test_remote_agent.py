@@ -16,12 +16,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from qfs import cli
-from qfs.agent_cli import run_pair_command
 from qfs.agent_config import (
     AgentConfigStore,
     effective_config,
@@ -34,8 +32,6 @@ from qfs.net.client import (
 )
 from qfs.net.identity import (
     PeerStore,
-    TrustedClients,
-    client_state_dir,
     load_or_create_identity,
 )
 from qfs.net.limits import NetLimits
@@ -673,3 +669,124 @@ def test_agent_key_loop_exits_on_ctrl_c_and_eof(monkeypatch) -> None:
         assert any("按 P 生成一次性配对码" in line for line in console.messages)
         if "p" in sequence:
             assert any("一次性配对码：" in line for line in console.messages)
+
+
+def test_remote_legacy_table_requires_rebuild_and_hash_rebuilds(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import blake3
+
+    from qfs.net.uri import parse_remote_target
+    from tests.helpers import entry, write_v1_table
+
+    with AgentEnv(tmp_path, monkeypatch, "ro") as env:
+        env.pair()
+        (env.dst / "a.txt").write_bytes(b"alpha")
+        write_v1_table(env.dst, Role.DST, [entry("a.txt", data=b"alpha")])
+        target = parse_remote_target(env.uri)
+
+        with RemoteSession(target) as session:
+            with pytest.raises(RemoteError) as excinfo:
+                remote_table_snapshot(session, target, Role.DST)
+        assert excinfo.value.code == "table_rebuild_required"
+        assert "qfs hash" in str(excinfo.value)
+
+        _write_tree(env.src)
+        code, out, err = _cli(["hash", str(env.src), "--role", "src"], capsys)
+        assert code == 0, err
+
+        code, out, err = _cli(
+            ["plan", str(env.src), env.uri, "--no-pager"], capsys
+        )
+        assert code == 2
+        assert "版本过旧" in err
+
+        code, out, err = _cli(
+            ["hash", env.uri, "--role", "dst"], capsys
+        )
+        assert code == 0, err
+        assert "旧版哈希表" in out
+        with RemoteSession(target) as session:
+            snapshot = remote_table_snapshot(session, target, Role.DST)
+        assert (
+            snapshot.entries["a.txt"].digest
+            == blake3.blake3(b"alpha").digest()
+        )
+
+        code, out, err = _cli(
+            ["hash", env.uri, "--role", "dst"], capsys
+        )
+        assert code == 0, err
+        assert "复用 1" in out
+
+
+def test_remote_plan_passes_snapshot_strict_flags(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import re
+    import time
+
+    from qfs.snapshot_store import export_snapshot
+
+    with AgentEnv(tmp_path, monkeypatch, "ro") as env:
+        env.pair()
+        _write_tree(env.dst)
+        code, out, err = _cli(["hash", env.uri, "--role", "dst"], capsys)
+        assert code == 0, err
+
+        snap_root = tmp_path / "snap-src"
+        snap_root.mkdir()
+        _write_tree(snap_root)
+        code, out, err = _cli(
+            ["hash", str(snap_root), "--role", "src"], capsys
+        )
+        assert code == 0, err
+        snapshot = tmp_path / "src.qfsnap"
+        export_snapshot(snap_root, Role.SRC, snapshot)
+        code, out, err = _cli(
+            ["snapshot", "import", str(snapshot)], capsys
+        )
+        assert code == 0, out + err
+        ref = re.search(r"snap-[0-9a-f]{16}", out).group(0)
+
+        code, out, err = _cli(
+            [
+                "plan",
+                f"snapshot:{ref}",
+                env.uri,
+                "--no-pager",
+                "--require-trusted-snapshot",
+                "--reject-expired-snapshot",
+            ],
+            capsys,
+        )
+        assert code == 0, out + err
+        assert "同步计划" in out
+
+        expired = tmp_path / "expired.qfsnap"
+        export_snapshot(
+            snap_root,
+            Role.SRC,
+            expired,
+            valid_for_hours=1,
+            now_ns=time.time_ns() - 3 * 3600 * 1_000_000_000,
+        )
+        code, out, err = _cli(
+            ["snapshot", "import", str(expired)], capsys
+        )
+        assert code == 0, out + err
+        old_ref = re.search(r"snap-[0-9a-f]{16}", out).group(0)
+        assert old_ref != ref
+
+        code, out, err = _cli(
+            [
+                "plan",
+                f"snapshot:{old_ref}",
+                env.uri,
+                "--no-pager",
+                "--reject-expired-snapshot",
+            ],
+            capsys,
+        )
+        assert code == 2
+        assert "已过期" in err

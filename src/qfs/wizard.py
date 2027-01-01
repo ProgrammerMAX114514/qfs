@@ -19,9 +19,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-import sys
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,7 +45,7 @@ from textual.widgets import (
     TextArea,
 )
 
-from qfs.errors import CancelledError, PlanError, QfsError, UsageError
+from qfs.errors import CancelledError, QfsError, UsageError
 from qfs.exclude import ExcludeRules
 from qfs.fs import ensure_roots_distinct, validate_root
 from qfs.net.client import (
@@ -109,7 +107,6 @@ from qfs.wizard_state import (
     filter_and_sort_sessions,
     format_timestamp,
     now_iso,
-    status_category,
     validate_session_name,
 )
 
@@ -970,7 +967,6 @@ class ConfigScreen(WizardScreen):
             self._loading = was_loading
 
     def _refresh_roots_async(self) -> None:
-        opts = self._session.options
         peer = self._current_peer()
         self._roots_generation += 1
         generation = self._roots_generation

@@ -563,6 +563,30 @@ def _load_catalog() -> None:
         hk="不支援的雜湊表版本：{version}（目前為 {current}），請重新建立雜湊表。",
     )
     _register(
+        "哈希表版本过旧：{version}（当前为 {current}）；请先运行 qfs hash 重新建表。",
+        en="Hash table version is too old: {version} (current is {current}); run qfs hash to rebuild it first.",
+        tw="雜湊表版本過舊：{version}（目前為 {current}）；請先執行 qfs hash 重新建立雜湊表。",
+        hk="雜湊表版本過舊：{version}（目前為 {current}）；請先執行 qfs hash 重新建立雜湊表。",
+    )
+    _register(
+        "检测到旧版哈希表（版本 {version}），正在重建为版本 {current}。",
+        en="Detected an older hash table (version {version}); rebuilding as version {current}.",
+        tw="偵測到舊版雜湊表（版本 {version}），正在重建為版本 {current}。",
+        hk="偵測到舊版雜湊表（版本 {version}），正在重建為版本 {current}。",
+    )
+    _register(
+        "条目指纹无效：{path}",
+        en="Invalid entry fingerprint: {path}",
+        tw="項目指紋無效：{path}",
+        hk="項目指紋無效：{path}",
+    )
+    _register(
+        "远端哈希表版本过旧，请先运行 qfs hash 重新建表。",
+        en="Remote hash table version is too old; run qfs hash to rebuild it first.",
+        tw="遠端雜湊表版本過舊，請先執行 qfs hash 重新建立雜湊表。",
+        hk="遠端雜湊表版本過舊，請先執行 qfs hash 重新建立雜湊表。",
+    )
+    _register(
         "哈希表角色不符：文件记录为 {recorded}，本次需要 {required}。",
         en="Hash table role mismatch: file records {recorded}, but {required} is required.",
         tw="雜湊表角色不符：檔案記錄為 {recorded}，本次需要 {required}。",
@@ -2524,6 +2548,10 @@ def _load_catalog() -> None:
     _register("设备证书不在有效期内。", en="Device certificate is outside its validity period.", tw="裝置憑證不在有效期間內。", hk="裝置憑證不在有效期間內。")
     _register("设备证书与私钥不匹配。", en="Device certificate does not match its private key.", tw="裝置憑證與私鑰不相符。", hk="裝置憑證與私鑰不相符。")
     _register("设备证书必须使用 Ed25519 公钥。", en="Device certificate must use an Ed25519 public key.", tw="裝置憑證必須使用 Ed25519 公鑰。", hk="裝置憑證必須使用 Ed25519 公鑰。")
+    _register("设备证书有效期必须是 1 到 3650 之间的整数（QFS_IDENTITY_VALIDITY_DAYS）。", en="Device certificate validity must be an integer between 1 and 3650 (QFS_IDENTITY_VALIDITY_DAYS).", tw="裝置憑證有效期必須是 1 到 3650 之間的整數（QFS_IDENTITY_VALIDITY_DAYS）。", hk="裝置憑證有效期必須是 1 到 3650 之間的整數（QFS_IDENTITY_VALIDITY_DAYS）。")
+    _register("警告：设备证书即将到期（设备 {device_id}，剩余 {days} 天，到期时间 {date}）；qfs 不会自动轮换，请重新配对或更换身份。", en="Warning: device certificate expires soon (device {device_id}, {days} day(s) remaining, expires {date}); qfs does not rotate identities automatically; pair again or replace the identity.", tw="警告：裝置憑證即將到期（裝置 {device_id}，剩餘 {days} 天，到期時間 {date}）；qfs 不會自動輪換，請重新配對或更換身分。", hk="警告：裝置憑證即將到期（裝置 {device_id}，剩餘 {days} 天，到期時間 {date}）；qfs 不會自動輪換，請重新配對或更換身分。")
+    _register("警告：设备证书已过期（设备 {device_id}，到期时间 {date}）；请重新配对或更换身份。", en="Warning: device certificate has expired (device {device_id}, expired {date}); pair again or replace the identity.", tw="警告：裝置憑證已過期（裝置 {device_id}，到期時間 {date}）；請重新配對或更換身分。", hk="警告：裝置憑證已過期（裝置 {device_id}，到期時間 {date}）；請重新配對或更換身分。")
+    _register("警告：qfs 结构化日志已禁用（{error}）。", en="Warning: qfs structured logging has been disabled ({error}).", tw="警告：qfs 結構化日誌已停用（{error}）。", hk="警告：qfs 結構化日誌已停用（{error}）。")
     _register("设备证书无效，配对被拒绝。", en="Invalid device certificate; pairing was rejected.", tw="裝置憑證無效，配對被拒絕。", hk="裝置憑證無效，配對被拒絕。")
     _register("设备证书格式无效。", en="Invalid device certificate format.", tw="裝置憑證格式無效。", hk="裝置憑證格式無效。")
     _register("设备证书自签名校验失败。", en="Device certificate self-signature verification failed.", tw="裝置憑證自簽章驗證失敗。", hk="裝置憑證自簽章驗證失敗。")
@@ -2795,6 +2823,12 @@ def _load_catalog() -> None:
     _register("移除导入的离线快照", en="Remove an imported offline snapshot", tw="移除匯入的離線快照", hk="移除匯入的離線快照")
     _register("从本地导入区移除指定引用并删除其快照文件。", en="Remove the specified reference from the local import area and delete its snapshot file.", tw="從本機匯入區移除指定參照並刪除其快照檔案。", hk="從本機匯入區移除指定參照並刪除其快照檔案。")
     _register("导入快照引用（如 snap-xxxxxxxxxxxxxxxx）", en="Imported snapshot reference (e.g. snap-xxxxxxxxxxxxxxxx)", tw="匯入快照參照（如 snap-xxxxxxxxxxxxxxxx）", hk="匯入快照參照（如 snap-xxxxxxxxxxxxxxxx）")
+    _register("要求导入快照的签名设备当前仍可信（实时核对本机身份与已配对设备）", en="Require imported snapshots to be signed by a currently trusted device (recomputed from local identity and paired devices)", tw="要求匯入快照的簽名裝置目前仍可信（即時核對本機身分與已配對裝置）", hk="要求匯入快照的簽名裝置目前仍可信（即時核對本機身分與已配對裝置）")
+    _register("拒绝使用已过期的导入快照", en="Reject expired imported snapshots", tw="拒絕使用已過期的匯入快照", hk="拒絕使用已過期的匯入快照")
+    _register("拒绝导入已过期的快照", en="Reject importing expired snapshots", tw="拒絕匯入已過期的快照", hk="拒絕匯入已過期的快照")
+    _register("无法读取本机信任状态：{error}", en="Cannot read local trust state: {error}", tw="無法讀取本機信任狀態：{error}", hk="無法讀取本機信任狀態：{error}")
+    _register("快照已过期（{time}），已拒绝使用。", en="Snapshot has expired ({time}) and was rejected.", tw="快照已過期（{time}），已拒絕使用。", hk="快照已過期（{time}），已拒絕使用。")
+    _register("快照签名设备不在本机可信设备中：{device_id}", en="Snapshot signing device is not a currently trusted device: {device_id}", tw="快照簽名裝置不在本機可信裝置中：{device_id}", hk="快照簽名裝置不在本機可信裝置中：{device_id}")
     _register("已导出签名快照：{path}", en="Exported signed snapshot: {path}", tw="已匯出簽名快照：{path}", hk="已匯出簽名快照：{path}")
     _register("  角色：{role}，{count} 个条目", en="  Role: {role}, {count} entries", tw="  角色：{role}，{count} 個項目", hk="  角色：{role}，{count} 個項目")
     _register("  签名设备：{device_id}", en="  Signing device: {device_id}", tw="  簽名裝置：{device_id}", hk="  簽名裝置：{device_id}")

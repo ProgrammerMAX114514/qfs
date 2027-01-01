@@ -15,7 +15,7 @@
 ## 环境与安装
 
 - 使用项目自带的 `.venv`（Python 3.15）和 `uv`，不污染系统 Python。
-- 运行依赖：`blake3`、`pathspec`、`rich`、`textual`、`cryptography`、`spake2`；测试依赖：`pytest`；构建依赖组 `build`：`pyinstaller==6.22.3`（仅构建免 Python 产物时使用）。元数据快照压缩使用 Python 3.15 标准库 `compression.zstd`，不新增第三方压缩依赖，也不对文件内容做传输压缩。
+- 运行依赖：`blake3`、`pathspec`、`rich`、`textual`、`cryptography`、`spake2`；测试依赖：`pytest` 与 `ruff==0.17.8`；构建依赖组 `build`：`hatchling==1.33.0` 与 `pyinstaller==6.22.3`，并与 `build-system.requires = ["hatchling==1.33.0"]` 一致（用于免 Python 产物与 no-isolation 的 Python 发行包构建）。元数据快照压缩使用 Python 3.15 标准库 `compression.zstd`，不新增第三方压缩依赖，也不对文件内容做传输压缩。
 
 ```powershell
 uv sync --all-groups
@@ -41,7 +41,7 @@ uv run python tools/build.py
 
 构建流程与约定：
 
-- 不修改项目 `.venv`：脚本通过 `uv` 在 `.workbuddy\build-venv` 创建隔离构建环境（标记文件保护，拒绝覆盖非本脚本创建的虚拟环境），安装项目可编辑包与 `pyproject.toml` 的 `build` 依赖组后调用 `python -m PyInstaller`。
+- 不修改项目 `.venv`：脚本通过 `uv` 在 `.workbuddy\build-venv` 创建隔离构建环境（标记文件保护，拒绝覆盖非本脚本创建的虚拟环境），通过 `UV_PROJECT_ENVIRONMENT` 指向该环境并用 `uv sync --frozen --no-dev --group build` 按锁文件哈希安装依赖（含固定的构建后端），然后调用 `python -m PyInstaller`。
 - PyInstaller 工作/规范文件位于 `.workbuddy\build-work\<variant>`，构建前清理对应的 `dist\single` 或 `dist\normal`；产物输出目录与工作目录有路径安全校验，不会清理仓库根目录、主目录或当前目录。
 - 构建完成后，脚本用移除 `PYTHONPATH`/`PYTHONHOME`/`QFS_*` 且仅保留系统 `PATH` 的环境分别运行两个产物的 `--version` 与 `--help` 做冒烟验证（`--no-verify` 可跳过），并输出产物大小与 SHA-256。
 - 默认成功后删除临时构建环境与工作目录；失败时保留并提示路径便于排查。重复构建可加 `--reuse-env` 复用 `.workbuddy\build-venv`；`--keep-work` 保留 PyInstaller 工作目录。
@@ -54,7 +54,7 @@ uv run python tools/build.py
 - **版本形式与 tag 映射**：源码/包元数据/锁文件使用 PEP 440 规范形式，Git tag 无 `v` 前缀；`0.1.0b0` 对应 `0.1.0-beta`，`0.1.0bN` 对应 `0.1.0-beta.N`，`0.2.0rc1` 对应 `0.2.0-rc.1`，稳定版直接使用 `X.Y.Z`。映射由 `src/qfs/versioning.py` 统一提供。
 - **`qfs --version`**：在 Git 仓库内显示为 `qfs 0.1.0b2 (git <短哈希>)`；有未提交改动时追加 `-dirty` 显示为 `(git <短哈希>-dirty)`。无 `.git` 或 git 不可用时仅显示 `qfs 0.1.0b2`，不受 `--lang` 影响。
 - **日志与发布说明**：`CHANGELOG.md`（英文）与 `CHANGELOG.zh-CN.md`（中文）遵循 Keep a Changelog 并同步维护 `[Unreleased]`；每个发布版本在 `.github/release-notes/<tag>.md` 与 `<tag>.zh-CN.md` 提供双语发布说明。
-- **规范与流程文档**：分支/提交/版本政策与兼容承诺见 [CONTRIBUTING.md](CONTRIBUTING.md)，逐步发布流程见 [docs/release-checklist.md](docs/release-checklist.md)，受支持版本与漏洞报告边界见 [SECURITY.md](SECURITY.md)，双账号审查流程见 [docs/review-workflow.md](docs/review-workflow.md)，AI 助手协作约定见 [AGENTS.md](AGENTS.md)；当前发布约定为每次行为变更在同一次合并前补齐中英 `[Unreleased]` 条目，发布时才提升版本号。
+- **规范与流程文档**：分支/提交/版本政策与兼容承诺见 [CONTRIBUTING.md](CONTRIBUTING.md)，逐步发布流程见 [docs/release-checklist.md](docs/release-checklist.md)，受支持版本与漏洞报告边界见 [SECURITY.md](SECURITY.md)，双账号审查流程见 [docs/review-workflow.md](docs/review-workflow.md)，安全态势、部署暴露面与人工核验清单见 [docs/security-posture.md](docs/security-posture.md)，AI 助手协作约定见 [AGENTS.md](AGENTS.md)；当前发布约定为每次行为变更在同一次合并前补齐中英 `[Unreleased]` 条目，发布时才提升版本号。
 - **发布工具**（纯标准库，复用 `qfs.versioning`）：
   ```powershell
   python tools/release.py verify
@@ -65,7 +65,7 @@ uv run python tools/build.py
   python tools/release.py tag 0.1.0-beta.2
   ```
   `verify` 校验版本源、动态配置、双语日志/发布说明、README/SECURITY 一致性，带 `--tag` 时额外校验签名 annotated tag 与干净工作树，带 `--dist` 时校验 wheel/sdist 文件名与内嵌元数据版本；`checksums` 输出、原子写入或校验 `SHA256SUMS.txt`；`prepare` 迁移 `[Unreleased]` 并生成双语发布说明骨架，同时维护末尾 compare 链接；`tag` 检查前置条件后创建签名 annotated tag（不自动提交、不自动 push）。
-- **GitHub Actions**：`.github/workflows/ci.yml` 在 `windows-latest` 上对 `main` 推送与 PR 运行 `release.py verify`、完整 pytest（使用显式 `QFS_TEST_DIR`）、`devtool.py check-text` 与提交签名头检查；`.github/workflows/release.yml` 由版本 tag 推送或手动触发，执行签名 tag 与版本文档校验、完整测试、wheel/sdist 与两版 PyInstaller 构建、`SHA256SUMS.txt` 生成、发布说明注入 GitHub compare 链接，并创建 GitHub Release（tag 含 `-` 标为 prerelease）。不发布到 PyPI。
+- **GitHub Actions**：所有 action 引用固定到完整 commit SHA；工作流默认 `contents: read`，仅 Release 发布 job 拥有 `contents: write`。`.github/workflows/ci.yml` 在 `windows-latest` 上对 `main` 推送与 PR 运行 `release.py verify`、`ruff check src tests tools`、完整 pytest（使用显式 `QFS_TEST_DIR`）、`devtool.py check-text` 与严格提交签名校验（`--crypto --mode pr|main`）：维护者指纹必须命中 base 的 `.github/gpg-allowed-signers`，GitHub web-flow 签名仅允许合并提交或 Dependabot 提交。`.github/workflows/release.yml` 由版本 tag 推送或手动触发，拆分为两个 job：只读 `build` job 用仓库公钥校验签名 tag 与版本文档、运行测试、构建 wheel/sdist（`uv build --no-build-isolation`）与两版 PyInstaller 产物、生成并校验 `SHA256SUMS.txt`、准备发布说明并上传资产/正文工件；最小权限 `publish` job 下载工件、用 `sha256sum` 复核后执行 `gh release create --verify-tag`（tag 含 `-` 时加 `--prerelease`）。`.github/dependabot.yml` 每周按组更新 `github-actions` 与 `uv`。不发布到 PyPI。
 - **兼容性承诺**：Beta 期允许 `0.x.y-beta` 并在更新日志中标注破坏性变更；自 `1.0.0` 起遵循 SemVer，破坏性变更升 major。SQLite schema、续传格式、网络协议/快照格式等格式版本独立管理，不随产品版本变化。
 
 ## 命令
@@ -73,7 +73,7 @@ uv run python tools/build.py
 ```text
 qfs [全局选项] sync SRC DST_OR_URI [选项]
 qfs [全局选项] hash ROOT_OR_URI --role src|dst [选项]
-qfs [全局选项] plan SRC DST_OR_URI [--delete] [--no-pager]
+qfs [全局选项] plan SRC DST_OR_URI [--delete] [--no-pager] [--require-trusted-snapshot] [--reject-expired-snapshot]
 qfs [全局选项] wizard [--resume [NAME] | --new]
 qfs [全局选项] agent [--listen HOST:PORT] [--root ALIAS=PATH:MODE]...
 qfs [全局选项] agent config show | config set-listen HOST:PORT
@@ -83,7 +83,7 @@ qfs [全局选项] agent peer list | peer revoke ID
 qfs [全局选项] pair qfs://HOST[:PORT] [--name NAME]
 qfs [全局选项] peer list | peer remove SELECTOR
 qfs [全局选项] snapshot export ROOT --role src|dst --output FILE [--valid-for-hours N]
-qfs [全局选项] snapshot import FILE
+qfs [全局选项] snapshot import FILE [--require-trusted-snapshot] [--reject-expired-snapshot]
 qfs [全局选项] snapshot list | snapshot remove REF
 ```
 
@@ -157,7 +157,7 @@ qfs hash ROOT_OR_URI --role src|dst [--exclude 模式]... [--rehash] [--jobs N]
 qfs plan SRC DST_OR_URI [--delete] [--no-pager]
 ```
 
-只读已有哈希表/导入快照，不扫描、不算哈希、不写文件。两端表的排除规则必须完全一致；规划含路径类型冲突时退出码为 2。`SRC`/`DST` 均可使用 `snapshot:REF` 引用本地导入区中的签名离线快照（角色必须分别为 `src`/`dst`，可与本地路径、另一导入快照或远端 `DST` 混用）；使用导入快照时会提示其为离线元数据、过期或签名设备未知，真正执行仍需连接目标端并核对基线。`DST` 可以是 `qfs://...`：qfs 从远端只读读取 `dst` 角色表并传输可移植快照到本机，再按目标端路径规则在 `SRC` 本地比较（远端子路径必须是允许根内的真实目录）。
+只读已有哈希表/导入快照，不扫描、不算哈希、不写文件。两端表的排除规则必须完全一致；规划含路径类型冲突时退出码为 2。`SRC`/`DST` 均可使用 `snapshot:REF` 引用本地导入区中的签名离线快照（角色必须分别为 `src`/`dst`，可与本地路径、另一导入快照或远端 `DST` 混用）；使用导入快照时会提示其为离线元数据、过期或签名设备未知；`--require-trusted-snapshot` 按当前本机身份与已配对设备实时重算可信状态（信任状态不可读时失败关闭），`--reject-expired-snapshot` 按当前时钟拒绝过期快照，两者同样适用于远端目标与 `qfs snapshot import`，默认仍仅警告。真正执行仍需连接目标端并核对基线。`DST` 可以是 `qfs://...`：qfs 从远端只读读取 `dst` 角色表并传输可移植快照到本机，再按目标端路径规则在 `SRC` 本地比较（远端子路径必须是允许根内的真实目录）。
 
 当标准输出与标准输入都是 TTY、且计划超过一屏时，自动进入类似 `less` 的全屏翻页器；退出后恢复原终端画面。计划不超一屏、非 TTY、标准输入重定向或指定 `--no-pager` 时直接输出，行为与以前一致。翻页器保留语义配色，按终端宽度自动换行，终端缩放时会重新换行并保持当前逻辑行。
 
@@ -211,6 +211,7 @@ qfs plan SRC DST_OR_URI [--delete] [--no-pager]
 ### 安全模型与边界
 
 - **设备身份**：agent 与客户端各自生成 Ed25519 私钥与自签 X.509 证书，分别保存在私有状态目录（`QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR`，默认 Windows `%LOCALAPPDATA%\qfs\agent`、`%LOCALAPPDATA%\qfs\client`；POSIX `~/.local/state/qfs/...`）。目录/文件限制为当前用户私有权限（POSIX `0700`/`0600`，Windows 通过 `icacls` 设置 ACL）；权限按失败关闭处理（POSIX `chmod` 或 Windows ACL 失败、卷不支持持久 ACL、Windows 状态/身份目录目标自身或任意已存在祖先是重解析点均拒绝），私有文件通过 `lstat` 与校验后的句柄读取；私钥与配对码不写入会话或审计日志。
+- **证书生命周期**：新设备证书默认有效期 730 天（`QFS_IDENTITY_VALIDITY_DAYS` 或 `validity_days` API 支持 1–3650 天）；旧 10 年证书继续接受，qfs 不会自动轮换既有身份。剩余 ≤30 天或已过期的证书会在 Agent 启动、`qfs peer list`、`qfs agent peer list` 与首次客户端会话（每进程一次）告警；过期证书在认证、配对与快照验签时被拒绝。更换身份后需重新配对。
 - **一次性配对**：`qfs agent` 前台按 `P` 生成一次性配对码（10 位，5 分钟有效、仅可使用一次、错误尝试次数受限）。`qfs pair qfs://HOST[:PORT]` 隐藏输入配对码；客户端核对配对响应里的证书指纹与当前 TLS 通道实际证书一致，双方通过 SPAKE2（Ed25519 群）以配对码认证，并把双方证书指纹、角色、邀请 ID、随机数与 PAKE 消息纳入确认 MAC 的绑定范围；客户端确认服务端 MAC、服务端确认客户端 MAC 后，分别固定对方证书并由 agent 将客户端加入信任列表。错误码、过期、已用（重放）、未配对或证书不匹配均明确拒绝。每个来源（规范化 IP 地址，含 IPv4 映射的 IPv6）对当前邀请有独立的 5 次确认失败预算，耗尽后只封锁该来源；畸形帧、JSON、证书或 PAKE 编码不消耗邀请失败预算，仅由按来源令牌桶限流（突发 5、每分钟补 5、最多跟踪 4096 个来源、10 分钟过期，超限回复 `rate_limited`）。由于预算按地址划分，共享同一 NAT 地址的客户端共用该来源预算；耗尽后可按 `P` 重新生成邀请。
 - **正常会话**：单端口 TCP + **TLS 1.3**（`qfs-session/1` ALPN）；客户端只信任已固定的远端证书，服务端要求受信任的客户端证书（mTLS），未配对客户端无法调用任何业务操作。应用层使用带版本的二进制帧与可按流重组的消息编码（单帧载荷上限 1 MiB，消息上限 300 MiB，支持流内分片与流间交错）；未完成消息重组同时受单流与总量限制（会话为 16 条部分流与消息大小预算；配对通道更严格：64 KiB 帧、1 MiB 消息、2 条部分流）。客户端调用 `capabilities` 协商后，双方交换心跳帧（`CONTROL`、流 0）；未协商的对端不会收到新帧，协议无广播。文件内容分块流式传输（每块最大 1 MiB），同一连接内多文件逻辑流交错复用；接收端按流窗口/信用背压，仅在检查点（默认 32 MiB 或 2 秒）、完成或错误时合并确认与补充信用，避免控制消息挤占带宽。
 - **限额、超时与兼容性**：agent 最多同时接受 64 条连接（每个规范化对端地址 8 条、配对连接 4 条），TLS 握手限时 10 秒，按 SHA-256 信任快照复用 TLS 服务端上下文，并对空闲会话（300 秒）与空闲执行（非忙碌时 120 秒）执行看门狗关闭。协商成功的客户端每 5 秒发送心跳（含暂停期间），若 30 秒内未收到任何入站帧则等待失败（`hash`、`table_get`、`exec_begin`、`exec_finish` 等长操作 120 秒）；发送按块检查取消并在 30 秒无写入进展时中止。被取消的远端传输在 `stop_join`（5 秒）内关闭连接，agent 执行线程通过协作检查点释放根锁。新客户端连接旧 Agent 时回退到 legacy 超时（RPC 300 秒、长操作 6 小时）且不发送心跳；旧客户端连接新 Agent 时不会收到心跳帧，但仍受服务端空闲超时约束。默认值集中在 `NetLimits`，可用 `QFS_NET_LIMITS` 中的 JSON 对象覆盖（如 {"max_connections": 64, "handshake": 10, "session_idle": 300}）。
@@ -220,6 +221,7 @@ qfs plan SRC DST_OR_URI [--delete] [--no-pager]
 - **路径安全**：根目录与子路径必须是真实目录且不能经链接/重解析点。所有相对路径（本地扫描、快照、哈希表、规划、URI 子路径与 agent 执行）均拒绝 C0/C1/DEL 控制字符、绝对路径、空段或 `.`/`..` 段、任意 `.qfs` 段（大小写无关；根 `.qfs` 忽略，嵌套保留名称在扫描时警告并跳过，而快照、表、规划与 URI 直接拒绝）以及超过 32768 个 UTF-8 字节的路径。Windows 专属规则（反斜杠、`: < > " | ? *`、尾随空格/点、`CON`/`NUL`/`COM1` 等保留设备名）作用于 Windows profile，并在所有平台对远程 URI 子路径保持严格；`a:b`、`CON`、`foo.` 等 POSIX 名称仍可用于本地 `posix` 表与快照，但发往 Windows 目标或通过远端 URI 时会被拒绝。远程 URI 子路径在所有平台保持严格 Windows 兼容，而接收 RPC 子路径的 agent 按其本机文件系统 profile 校验（因此 POSIX agent 会接受 URI 解析器拒绝的 POSIX 专属名称）。快照按声明或目标 profile 校验，哈希表按表内记录 profile 校验，规划与 agent 执行按目标或本机 profile 校验。协议错误只包含稳定错误码、根别名与子路径等非敏感参数。
 - **文件身份（TOCTOU）**：哈希、本地传输与远端上传通过 `safeio` 相对扫描根打开文件（POSIX 逐级 `openat` 配合 `O_DIRECTORY`/`O_NOFOLLOW` 与 `fstat` 身份校验；Windows 句柄最终路径与属性校验），之后只从校验后的描述符读取而不按路径重新打开。本地落盘提交在原子替换前复核目标父链与父目录身份；目录创建、隔离移动、障碍删除与镜像删除前均先复核父链。
 - **响应与规则限额**：`dir_list` 对目录项做有界堆扫描，支持稳定的名称游标分页（`limit`/`cursor`，单次 1–10000 条，返回 `next_cursor`/`truncated`）；不带分页参数的旧客户端仍获得全量列表但上限 10000 条，`remote_list_dir` 会聚合全部页面并兼容旧版 agent。`table_get` 预检 `DEFAULT_MAX_ENTRIES`，超限映射为 `snapshot_too_large`（表读取失败仍为 `table_error`）。发往 agent 的哈希/计划规则最多 512 条、每条 1024 字符、总计 65536 个 UTF-8 字节；审计记录写入前校验别名与子路径。
+- **结构化日志（可选）**：默认完全关闭（不产生 stderr/文件输出）。通过 `QFS_LOG_LEVEL`（`debug`/`info`/`warning`/`error`/`critical`/`off`）启用，可选 `QFS_LOG_FILE` 与 `QFS_LOG_MAX_BYTES`（默认 10 MiB，轮转为 `.1`）。JSON 行包含时间、级别、组件、事件、关联 ID 与异常类型/净化消息；路径字段与文本中的绝对路径做哈希，密钥/密码/PEM/配对码/令牌/载荷等字段写为 `[REDACTED]`，字节字段仅记录长度。日志文件按私有 `0600`/ACL 权限创建；写入、轮转或权限失败仅告警一次并自动禁用，不阻塞主流程。未配置文件而显式启用时把 JSON 行写到 stderr。
 - **计划绑定与执行记录**：发送端显示计划并完成确认后，把源快照、目标表基线摘要与计划指纹发给 agent；agent 在本机重新生成计划并核对基线、指纹与冲突/障碍安全条件，不一致或表已过期则拒绝执行。执行状态记录在目标根 `.qfs/executions/*.sqlite3`（增量批量提交）：成功完成后清除；失败、取消或断线保留为未完成记录，存在未完成记录时禁止 `--use-existing-tables`，须重新哈希刷新。隔离区位于 `.qfs/quarantine/<id>`，失败/中断时保留，全部成功后才清除当前执行的隔离区。
 
 ### Agent 配置与启动
@@ -315,7 +317,7 @@ qfs snapshot remove snap-0123456789abcdef
 ```
 
 - **格式与签名**：`.qfsnap` 含魔数/版本、规范 JSON 签名头（角色、设备指纹、自签证书 PEM、创建时间、可选过期时间）、Ed25519 签名与压缩可移植快照负载。导出使用本机客户端设备身份（`QFS_CLIENT_STATE_DIR`，不存在时创建）读取已有角色表导出；导入用签名头中的证书验签并核对设备指纹，再严格解码快照、校验内容摘要/大小/条目/路径与角色一致性。头部或负载任一字节被改写都会因签名/完整性校验失败而被拒绝。
-- **不加密元数据**：签名只证明来源与完整性，**不加密文件名或路径**；快照文件应通过可信渠道传递，并在两端人工核对设备指纹。导入时若签名设备是本机或已配对设备会标记为可信；未知设备仍可导入但明确警告并记录指纹；过期时间（`--valid-for-hours N` 可选，不设置则不过期）只在导入与离线规划时提示，不阻止使用。
+- **不加密元数据**：签名只证明来源与完整性，**不加密文件名或路径**；快照文件应通过可信渠道传递，并在两端人工核对设备指纹。导入时若签名设备是本机或已配对设备会标记为可信；未知设备仍可导入但明确警告并记录指纹；过期时间（`--valid-for-hours N` 可选，不设置则不过期）默认只在导入与离线规划时提示，不阻止使用；在 `snapshot import` 或 `qfs plan` 上加 `--require-trusted-snapshot` 与/或 `--reject-expired-snapshot` 可强制要求当前签名设备可信且快照未过期。
 - **导入区**：默认位于客户端状态目录 `snapshots/`（可用 `QFS_SNAPSHOT_STORE_DIR` 覆盖），索引与快照文件私有权限原子写入；不覆盖 `.qfs/hashes-*.sqlite3`。`snapshot list` 列出引用、角色、条目数、设备状态、导入时间与过期状态；`snapshot remove REF` 删除条目与文件。
 - **离线规划边界**：`qfs plan` 仅基于导入快照元数据给出差异预览，不会写目标、不会自动执行同步，也不能证明目标端当前内容未变化；**真正执行（`qfs sync`/向导）仍需连接目标端并核对基线**或重新哈希。离线规划同样校验两端排除规则一致与目标端路径规则碰撞。
 
@@ -371,9 +373,9 @@ qfs snapshot remove snap-0123456789abcdef
 
 ## 安全与一致性
 
-- **内容判定**：BLAKE3 32 字节摘要。默认缓存仅在 `kind`、`size`、`mtime_ns` 都未变时复用；大小与修改时间被刻意保持一致的内容变化需用 `--rehash` 才能发现。
+- **内容判定**：BLAKE3 32 字节摘要。默认缓存仅在 `kind`、`size`、`mtime_ns`、`ctime_ns` 一致且记录的 file_id 相符时复用（任一方缺少 file_id 时回退旧三项）；刻意保持全部缓存元数据不变的内容变化需用 `--rehash` 才能发现。
 - **源端只读**：除 `SRC/.qfs` 的状态目录（哈希表、建表临时文件、进程锁）外，qfs 不写入、不修改任何源文件。源目录必须可创建 `.qfs`；只读源盘会报错。
-- **哈希表**：每端独立 SQLite；建表先写临时数据库再原子替换。`meta` 保存模式版本、角色、`rules_json`、`rules_sha256`、版本、时间。
+- **哈希表**：每端独立 SQLite；建表先写临时数据库再原子替换。`meta` 保存模式版本、角色、`rules_json`、`rules_sha256`、版本、时间；schema v2 还为每个条目保存 `ctime_ns` 与 `file_id` 缓存指纹。`qfs hash` 与默认 `sync` 刷新遇到 v1 表会自动重建；其他读取入口会提示需要重新哈希。
 - **目录**：根目录必须是真实目录；相同、父子嵌套或重叠挂载的根会被拒绝。并发运行用 `.qfs/lock` 非阻塞独占锁互斥。
 - **特殊项**：符号链接、目录联接、其他重解析点及非普通文件不跟随、不复制、不删除，只警告并作为类型冲突障碍记录。
 - **规划冲突**：同一路径两端类型不同，或目标为特殊项，默认在写入任何目标文件前中止整次同步。
@@ -414,13 +416,13 @@ uv run pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
 - **只有全部测试通过**（无失败/错误）时，pytest 退出前才会自动递归清理整个测试目录，并在末尾输出清理结果；存在失败、错误、取消或未收集测试时会保留目录与测试文件，并输出保留路径以便排查。
 - 安全校验：测试目录不能是磁盘根目录、当前工作目录或其上级、用户主目录或其上级、普通文件，也不能是符号链接、联接或重解析点；绝对路径的每个已存在祖先都会在 `resolve()` 跟随链接之前用 `lstat` 逐级检查，清理前再次复核父链。已存在的非空目录仅允许只包含 `test_*` 条目（pytest 旧临时目录），否则终止测试以避免误删。
 
-仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、可移植快照编解码与目标端路径规则、终端转义净化与安全渲染、跨 profile/URI/快照/表/规划/Agent 执行的统一相对路径规则、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名定长与仪表盘固定列宽布局、并发手动调整、重传状态提示、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/递归翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及设备身份、私有状态权限/重解析点约束与信任存储、文件身份 TOCTOU 校验（`safeio`，含 Windows 句柄校验、8.3 短路径归一与注入符号链接竞态）、帧/消息分片重组与上限、URI 解析、TLS 1.3 + SPAKE2 一次性配对（含错码、重放、过期、证书不匹配、未受信任客户端、按来源失败预算与畸形请求限流）、能力协商/心跳/连接与重组限额/信任撤销、agent 配置/根目录/审计及审计链校验/轮转/篡改/并发、远端哈希/计划/`--dry-run`/`--use-existing-tables`/权限与规则错误/锁占用，远端实际推送（多文件并发/空文件/目录/覆盖/镜像删除）、冲突隔离与 `--no-quarantine`、不安全障碍拒绝、失败/断线保留执行记录与隔离区、检查点续传偏移、基线过期/计划不匹配/根锁占用、向导远端目标与配对/允许根与权限显示/远端目录浏览/确认执行/权限拒绝/过期基线/恢复/临时退出、离线签名快照导出/验签导入/篡改拒绝/未知设备与过期提示/重复导入/导入区管理/离线规划与规则及角色校验、构建工具路径/命令/清理/安全校验/隔离环境冒烟验证与产物组织、版本与 tag 映射、动态包元数据、`--version` 构建信息、双语更新日志/发布说明/README/SECURITY 一致性守卫、发布工具 `prepare` 迁移与骨架生成/`verify`/签名 tag 前置条件/构建产物元数据与校验和、工具统一入口、演示树场景与安全清理、`devtool` 状态/已合并分支/文本卫生/签名头/GPG 健康检查、GitHub 工作流与社区配置断言、四语言帮助，服务端目录分页/表快照/规则限额，和测试目录选择、安全校验（含对任意已存在祖先的注入重解析属性、目录符号链接与 Windows 联接检查）、自动清理（含 Windows 只读 Git 对象）与 `tmp_path` 落点等测试（当前 254 项）。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步、真实双机网络传输与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程、断点续传，以及两台设备的本机回环/局域网配对、远端哈希与加密推送同步。
+仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、可移植快照编解码与目标端路径规则、终端转义净化与安全渲染、跨 profile/URI/快照/表/规划/Agent 执行的统一相对路径规则、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名定长与仪表盘固定列宽布局、并发手动调整、重传状态提示、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/递归翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及设备身份、私有状态权限/重解析点约束与信任存储、文件身份 TOCTOU 校验（`safeio`，含 Windows 句柄校验、8.3 短路径归一与注入符号链接竞态）、帧/消息分片重组与上限、URI 解析、TLS 1.3 + SPAKE2 一次性配对（含错码、重放、过期、证书不匹配、未受信任客户端、按来源失败预算与畸形请求限流）、能力协商/心跳/连接与重组限额/信任撤销、agent 配置/根目录/审计及审计链校验/轮转/篡改/并发、远端哈希/计划/`--dry-run`/`--use-existing-tables`/权限与规则错误/锁占用，远端实际推送（多文件并发/空文件/目录/覆盖/镜像删除）、冲突隔离与 `--no-quarantine`、不安全障碍拒绝、失败/断线保留执行记录与隔离区、检查点续传偏移、基线过期/计划不匹配/根锁占用、向导远端目标与配对/允许根与权限显示/远端目录浏览/确认执行/权限拒绝/过期基线/恢复/临时退出、离线签名快照导出/验签导入/篡改拒绝/未知设备与过期提示/重复导入/导入区管理/离线规划与规则及角色校验、构建工具路径/命令/清理/安全校验/隔离环境冒烟验证与产物组织、版本与 tag 映射、动态包元数据、`--version` 构建信息、双语更新日志/发布说明/README/SECURITY 一致性守卫、发布工具 `prepare` 迁移与骨架生成/`verify`/签名 tag 前置条件/构建产物元数据与校验和、工具统一入口、演示树场景与安全清理、`devtool` 状态/已合并分支/文本卫生/签名头/allowlist 与 web-flow 策略/临时 GPG 集成/GPG 健康检查、证书有效期与告警、快照严格信任/过期开关、结构化日志/脱敏/健壮性异常收窄、固定种子协议与路径 fuzz 边界、构建锁定与校验和边界、GitHub 工作流与社区配置断言、四语言帮助，服务端目录分页/表快照/规则限额，和测试目录选择、安全校验（含对任意已存在祖先的注入重解析属性、目录符号链接与 Windows 联接检查）、自动清理（含 Windows 只读 Git 对象）与 `tmp_path` 落点等测试（当前 286 项）。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步、真实双机网络传输与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程、断点续传，以及两台设备的本机回环/局域网配对、远端哈希与加密推送同步。
 
 维护与验收工具集中在 `tools/`（详见 [tools/README.md](tools/README.md)）：既保留 `python tools/<脚本>.py` 的直接调用，也提供统一入口 `python -m tools <build|release|demo|devtool> [参数...]`，并统一退出码约定（0 成功 / 1 检查失败 / 2 参数或确认缺失 / 130 中断）。
 
 - **演示树**：`python tools/make_demo_tree.py --root R:/qfs-pager-demo [--scenario pager|wizard|resume] [--seed N]` 生成 `src`/`dst` 与 `.qfs-demo-root.json` 标记（`pager` 为默认长路径计划演示 5 相同/10 新增/10 覆盖/12 多余/18 冲突；`wizard` 为小规模向导演示；`resume` 为少量确定性二进制文件便于断点续传演示，总量约 2 MiB）。工具只创建目录结构，不生成哈希表；`--clean` 仅清理带合法标记且无链接/重解析点的演示根，标记缺失或不匹配一律拒绝，非空未标记目录不会被删除。
-- **仓库维护**：`python tools/devtool.py status [--json]` 查看分支/工作树/上游/最近 tag/已合并与未合并分支；`merged-branches [--base main] [--prune --yes]` 默认 dry-run 列出已合并分支，实际删除需同时加 `--prune --yes`（仅 `git branch -d`）；`check-text [--path ...]` 只读报告 UTF-8/BOM/孤立 CR/混合行尾/尾随空白/末尾换行问题（二进制跳过）；`check-signatures [--base REV] [--limit N] [--crypto]` 通过提交对象 `gpgsig` 头检查签名并可选运行 `git verify-commit`；`gpg-health` 检查 `gpg`/`gpgconf` 并可给出 `gpgconf --kill gpg-agent keyboxd` 恢复提示。
-- **构建与发布增强**：`python tools/release.py verify --dist DIR` 额外校验 `qfs` wheel/sdist 的文件名与内嵌元数据版本；`python tools/release.py checksums --dist DIR [--write | --check]` 输出、原子写入或校验 `SHA256SUMS.txt`（缺失/格式错误/哈希不匹配均报错）。
+- **仓库维护**：`python tools/devtool.py status [--json]` 查看分支/工作树/上游/最近 tag/已合并与未合并分支；`merged-branches [--base main] [--prune --yes]` 默认 dry-run 列出已合并分支，实际删除需同时加 `--prune --yes`（仅 `git branch -d`）；`check-text [--path ...]` 只读报告 UTF-8/BOM/孤立 CR/混合行尾/尾随空白/末尾换行问题（二进制跳过）；`check-signatures [--base REV] [--limit N] [--crypto] [--mode pr|main --allowed-signers-file PATH]` 检查 `gpgsig` 头并在 `--crypto` 下通过 `git verify-commit --raw` 验签；严格模式按可信 base allowlist 核对 `VALIDSIG` 指纹，并限制 web-flow 密钥仅用于合并提交或 Dependabot 提交；`gpg-health` 检查 `gpg`/`gpgconf` 并可给出 `gpgconf --kill gpg-agent keyboxd` 恢复提示。
+- **构建与发布增强**：`python tools/release.py verify --dist DIR` 额外校验 `qfs` wheel/sdist 的文件名与内嵌元数据版本；`python tools/release.py checksums --dist DIR [--write | --check]` 输出、原子写入或校验 `SHA256SUMS.txt`；仅接受顶层普通文件，校验会拒绝额外文件、子目录、链接/重解析点、重复或非顶层清单条目以及缺失/哈希不匹配。
 - 工具测试纳入 pytest（`test_build_tool.py`、`test_release_tool.py`、`test_demo_tree.py`、`test_devtool.py`、`test_tools_entry.py`），使用 `tmp_path`、临时 Git 仓库与 `monkeypatch`，不依赖真实私钥、不运行磁盘压力基准；测试目录清理兼容 Windows 上 Git 对象文件的只读属性。
 
 ## 已知边界

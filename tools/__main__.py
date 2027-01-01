@@ -77,7 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     module_name, _description = entry
     try:
         module = importlib.import_module(module_name)
-    except Exception as exc:  # pragma: no cover - import failures are rare
+    except (ImportError, OSError) as exc:  # pragma: no cover - import failures are rare
         print(f"错误：无法加载工具 {name}：{exc}", file=sys.stderr)
         return 2
     handler = getattr(module, "main", None)

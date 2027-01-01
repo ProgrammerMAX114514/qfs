@@ -24,6 +24,7 @@ from typing import Any
 
 from qfs.errors import CancelledError, ProtocolError, RemoteError
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.limits import NetLimits
 from qfs.terminal import sanitize_terminal_text
 from qfs.net.protocol import (
@@ -51,6 +52,7 @@ _REMOTE_ERROR_KEYS = {
     "lock_busy": "远端目标正被其他操作占用：{root}",
     "hash_failed": "远端哈希计算失败。",
     "table_error": "远端哈希表读取失败。",
+    "table_rebuild_required": "远端哈希表版本过旧，请先运行 qfs hash 重新建表。",
     "snapshot_too_large": "可移植快照超出大小限制。",
     "unknown_operation": "远端不支持的操作：{operation}",
     "invalid_request": "远端请求格式无效。",
@@ -235,6 +237,13 @@ class Dispatcher:
             base = max(self._last_activity, started)
             deadline = base + self.idle_limit(kind)
         if now >= deadline:
+            log_event(
+                "warning",
+                "net.client",
+                "request.timeout",
+                kind=kind,
+                timeout=timeout,
+            )
             raise RemoteError(tr("等待远端响应超时。"), code="timeout")
 
     # ---- stream bookkeeping ---------------------------------------------
@@ -267,19 +276,36 @@ class Dispatcher:
     def fail(self, error: BaseException) -> None:
         """Mark the connection unusable and wake every waiter."""
         with self._lock:
-            if self._fatal is None:
+            first = self._fatal is None
+            if first:
                 self._fatal = error
             fatal = self._fatal
             handlers = list(self._handlers.values())
             self._handlers.clear()
             self._closed = True
+        if first:
+            code = getattr(error, "code", None)
+            log_event(
+                "warning"
+                if code or not isinstance(error, RemoteError)
+                else "debug",
+                "net.client",
+                "dispatcher.failed",
+                error_code=code,
+                exc=error,
+            )
         self._stop.set()
         self.transport.close()
         for handler in handlers:
             try:
                 handler.set_error(fatal)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    "debug",
+                    "net.client",
+                    "stream.error_delivery_failed",
+                    exc=exc,
+                )
 
     def close(self) -> None:
         self.fail(RemoteError(tr("远端连接已关闭。")))
@@ -345,6 +371,12 @@ class Dispatcher:
             try:
                 self.transport.send_message(FrameType.CONTROL, 0, payload)
             except RemoteError as exc:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "heartbeat.failed",
+                    exc=exc,
+                )
                 self.fail(exc)
                 return
 
@@ -356,6 +388,13 @@ class Dispatcher:
                 continue
             elapsed = time.monotonic() - since
             if elapsed >= self.limits.send_stall:
+                log_event(
+                    "warning",
+                    "net.client",
+                    "send.stalled",
+                    elapsed=round(elapsed, 3),
+                    limit=self.limits.send_stall,
+                )
                 self.fail(
                     RemoteError(tr("向远端发送数据超时。"), code="timeout")
                 )
@@ -371,11 +410,11 @@ class Dispatcher:
                     on_activity=self._touch_activity
                 )
                 self._dispatch(message)
-        except BaseException as exc:
+        except Exception as exc:  # noqa: BLE001
             if self._stop.is_set():
                 return
             if isinstance(exc, RemoteError):
-                error: BaseException = exc
+                error: RemoteError = exc
             else:
                 error = RemoteError(
                     tr("远端连接处理失败：{error}").format(error=exc)
@@ -389,8 +428,15 @@ class Dispatcher:
         if handler is not None:
             try:
                 handler.feed(message)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    "warning",
+                    "net.client",
+                    "stream.feed_failed",
+                    stream_id=message.stream_id,
+                    frame_type=str(message.ftype),
+                    exc=exc,
+                )
 
     # ---- sending --------------------------------------------------------
 
@@ -560,8 +606,13 @@ class Dispatcher:
                     ):
                         try:
                             progress(control_header)
-                        except Exception:
-                            pass
+                        except Exception as exc:  # noqa: BLE001
+                            log_event(
+                                "warning",
+                                "net.client",
+                                "progress.callback_failed",
+                                exc=exc,
+                            )
                 continue
             if message.ftype is FrameType.ERROR:
                 try:

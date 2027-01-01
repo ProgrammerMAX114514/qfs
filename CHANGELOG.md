@@ -15,6 +15,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Remote directory listings support stable cursor pagination (`limit`/`cursor`, 1–10,000 entries) with `next_cursor` and `truncated`; the wizard remote browser loads additional pages on demand.
 - Oversized table snapshot responses return the new `snapshot_too_large` remote error instead of a generic table error.
 
+- `hashes-*.sqlite3` schema v2 stores per-entry `ctime_ns`/`file_id` cache fingerprints; `qfs hash` and default `sync` rebuild legacy v1 tables automatically while other readers report that a rehash is required.
+- `qfs plan` (including remote planning) and `qfs snapshot import` accept `--require-trusted-snapshot` and `--reject-expired-snapshot`; strict trust is recomputed from the current local identity and paired devices at load time and fails closed on unreadable trust state.
+- New device certificates default to 730 days (`QFS_IDENTITY_VALIDITY_DAYS` or `validity_days`, 1–3650 days); legacy ten-year certificates remain accepted, identities never rotate automatically, and near-expiry or expired certificates warn at agent startup, peer list commands, and the first client session.
+- Opt-in structured JSON logging via `QFS_LOG_LEVEL`/`QFS_LOG_FILE`/`QFS_LOG_MAX_BYTES` with correlation IDs, path hashing, secret/PEM/pairing-code/payload redaction, private permissions, rotation, and non-blocking disabling with a one-time warning.
+- Strict commit-signature verification (`devtool check-signatures --crypto --mode pr|main --base ... --allowed-signers-file ...`) using `VALIDSIG` fingerprints against the trusted base allowlist, with web-flow keys restricted to merge and Dependabot commits; includes `.github/gpg-allowed-signers`, `.github/gpg-web-flow.asc`, SHA-pinned workflow actions, and grouped weekly Dependabot updates.
+
 ### Changed
 
 - Agents cap simultaneous connections globally and per IP (plus pairing connections), enforce bounded TLS handshakes and idle watchdogs, serialize socket reads and writes for safe multiplexing, and close revoked or untrusted sessions; older clients without heartbeat negotiation keep working but are subject to idle timeouts.
@@ -26,12 +32,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - The agent audit log is an HMAC-SHA256 hash chain with a signed head, private key file, cross-process lock, full-write loops, verified rotation and legacy anchors, and locked trailing-line recovery; `exec_begin` is recorded before cleanup and a pre-finalization `exec_finish` precedes table updates, deletions, quarantine purge, and record removal, with failures preserving state.
 - Remote listings, snapshots, and rules are bounded: directory listings use a bounded heap scan with cursor pagination (10,000 entries for legacy full-list clients), oversized table snapshots are rejected before export, and rules allow at most 512 patterns of 1,024 characters and 65,536 UTF-8 bytes in total; audit records validate the target alias and subpath before writing.
 
+- Build and release supply chain is pinned and isolated: `hatchling==1.33.0` in `build-system.requires` and the build dependency group, isolated `tools/build.py` using `UV_PROJECT_ENVIRONMENT` with `uv sync --frozen --no-dev --group build`, `uv build --no-build-isolation`, checksum verification restricted to top-level regular release files (rejecting extra files, directories, links, duplicate or nested manifest entries), read-only build and minimal `contents: write` publish jobs using `gh release create --verify-tag`, and SHA-pinned GitHub Actions.
+- High-risk broad exception handling in server, execution, audit, identity, pairing, client dispatcher, execution client, hashing, and remote sync was narrowed or logged with context; `BaseException` is never swallowed and unexpected errors propagate while user-facing boundaries remain intact.
+- Development tooling pins `ruff==0.17.8` with `E4,E7,E9,F,BLE` (legacy-only `BLE001` ignores plus annotated reviewed boundaries), fixes unused imports/variables and a deferred `threading` import, adds a CI lint step, and adds fixed-seed 200-round protocol/path fuzz tests with bounded buffers.
+- Security posture, deployment exposure, Windows ACL/cross-platform manual checklists, external contributor key registration, and release/CI workflow documentation were updated (`docs/security-posture.md`, README/SECURITY, release checklist, CONTRIBUTING).
+
 ### Fixed
 
 - Release asset staging copies only the wheel and sdist from `dist/python`, so uv's generated `.gitignore` is no longer uploaded as a release asset.
 - The untrusted-client TLS rejection test now accepts a connection reset during either the first send or the receive on Windows loopback.
 - Dynamic text in console output, plans, confirmations, remote warnings/errors, snapshot and agent CLI output, and the wizard/pager is sanitized so C0/C1 controls, ESC/OSC/CSI sequences, newlines, and bidirectional overrides cannot inject terminal escapes; only qfs's own palette SGR sequences are emitted and pager/wizard data is never parsed as ANSI.
 - Test directory validation checks every existing ancestor with `lstat` before resolving and repeats the parent-chain check before cleanup, rejecting symbolic links, junctions, and other reparse points so a configured link cannot cause its target to be cleared.
+
+- Windows 8.3 short paths are expanded with `GetLongPathNameW` before handle-path comparison, so hashing and audit state under short `TMP` or state roots no longer fail with a handle path mismatch.
 
 ## [0.1.0-beta.2] - 2026-12-26
 

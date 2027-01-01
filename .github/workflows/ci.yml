@@ -21,13 +21,24 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Fetch base commit
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$BASE_SHA"
+          fi
+
       - name: Install uv and Python 3.15
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.6'
           enable-cache: true
@@ -45,6 +56,12 @@ jobs:
           set -euo pipefail
           .venv/Scripts/python.exe tools/release.py verify
 
+      - name: Run linter
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/ruff.exe check src tests tools
+
       - name: Run full test suite
         shell: bash
         env:
@@ -59,22 +76,72 @@ jobs:
           set -euo pipefail
           .venv/Scripts/python.exe tools/devtool.py check-text
 
-      - name: Check commit signature headers
+      - name: Verify commit signatures
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          base=""
+          if ! command -v gpg >/dev/null 2>&1; then
+            export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            base="$PR_BASE_SHA"
-          elif [ "$EVENT_NAME" = "push" ]; then
-            base="$PUSH_BEFORE_SHA"
-          fi
-          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            .venv/Scripts/python.exe tools/devtool.py check-signatures --base "$base"
+            mode="pr"
+            base_sha="$PR_BASE_SHA"
+            head_sha="$PR_HEAD_SHA"
           else
-            .venv/Scripts/python.exe tools/devtool.py check-signatures --limit 200
+            mode="main"
+            head_sha="$PUSH_HEAD_SHA"
+            base_sha="$PUSH_BEFORE_SHA"
+            if [ -z "$base_sha" ] || [ "$base_sha" = "0000000000000000000000000000000000000000" ]; then
+              if parent_sha="$(git rev-parse --verify --quiet "${head_sha}^")"; then
+                base_sha="$parent_sha"
+              else
+                base_sha="$head_sha"
+              fi
+            fi
           fi
+          if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$base_sha"
+          fi
+          if ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
+            echo "Missing head commit: $head_sha" >&2
+            exit 1
+          fi
+          checkout_head="$(git rev-parse HEAD)"
+          if [ "$checkout_head" != "$head_sha" ]; then
+            echo "Checked-out HEAD does not match expected head: $checkout_head != $head_sha" >&2
+            exit 1
+          fi
+          runner_temp_posix="$(cygpath -u "$RUNNER_TEMP")"
+          allowed_file="$runner_temp_posix/qfs-gpg-allowed-signers"
+          base_key="$runner_temp_posix/qfs-gpg-base-maintainer.asc"
+          web_key="$runner_temp_posix/qfs-gpg-web-flow.asc"
+          if git cat-file -e "${base_sha}:.github/gpg-allowed-signers" 2>/dev/null; then
+            git show "${base_sha}:.github/gpg-allowed-signers" > "$allowed_file"
+          fi
+          git show "${base_sha}:.github/gpg-public-key.asc" > "$base_key"
+          if git cat-file -e "${base_sha}:.github/gpg-web-flow.asc" 2>/dev/null; then
+            git show "${base_sha}:.github/gpg-web-flow.asc" > "$web_key"
+          else
+            # Bootstrap before the web-flow key file reaches main. devtool only
+            # accepts its hard-coded web-flow fingerprints, so a modified file
+            # in a pull request cannot authorize a different key.
+            cp .github/gpg-web-flow.asc "$web_key"
+          fi
+          gnupghome_posix="$(cygpath -u "$RUNNER_TEMP/qfs-verify-gnupg")"
+          rm -rf "$gnupghome_posix"
+          mkdir -p "$gnupghome_posix"
+          export GNUPGHOME="$gnupghome_posix"
+          export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL:}GNUPGHOME"
+          gpg --batch --import "$base_key" >/dev/null
+          gpg --batch --import "$web_key" >/dev/null
+          if [ ! -s "$allowed_file" ]; then
+            gpg --batch --with-colons --import-options show-only --import "$base_key" | awk -F: '$1 == "fpr" { print $10; exit }' > "$allowed_file"
+          fi
+          test -s "$allowed_file"
+          .venv/Scripts/python.exe tools/devtool.py check-signatures --crypto --mode "$mode" --base "$base_sha" --allowed-signers-file "$allowed_file"

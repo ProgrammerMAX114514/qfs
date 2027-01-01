@@ -21,7 +21,6 @@ import time
 
 import pytest
 
-from qfs.errors import RemoteError
 from qfs.net.client import RemoteSession, remote_roots
 from qfs.net.identity import load_or_create_identity
 from qfs.net.limits import NET_LIMITS_ENV, NetLimits

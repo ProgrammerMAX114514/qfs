@@ -31,7 +31,6 @@ from typing import Any
 from qfs.agent_config import AgentConfig, resolve_target
 from qfs.errors import (
     LockError,
-    PlanError,
     PortableError,
     ProtocolError,
     QfsError,
@@ -39,6 +38,7 @@ from qfs.errors import (
     RootError,
     ScanError,
     TableError,
+    TableVersionError,
     UsageError,
 )
 from qfs.exclude import ExcludeRules
@@ -50,6 +50,7 @@ from qfs.fs import (
 )
 from qfs.hashing import hash_root
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.models import Role
 from qfs.net.audit import AuditLog
 from qfs.net.identity import (
@@ -301,8 +302,15 @@ class _HashRpcProgress:
                 self._stream_id,
                 pack_envelope(payload),
             )
-        except Exception:
+        except (RemoteError, OSError) as exc:
             # The peer is likely gone; stop hashing so the root lock is freed.
+            log_event(
+                "warning",
+                "net.server",
+                "hash.progress_send_failed",
+                stream_id=self._stream_id,
+                exc=exc,
+            )
             self.cancel_event.set()
 
     def _payload_locked(self, phase: str) -> dict[str, Any]:
@@ -440,11 +448,18 @@ class AgentServer:
     def _watchdog_loop(self) -> None:
         interval = self.limits.watchdog
         while not self._stop.wait(interval):
-            self._registry.close_idle(
+            closed_idle = self._registry.close_idle(
                 session_idle=self.limits.session_idle,
                 exec_idle=self.limits.exec_idle,
                 handshake=self.limits.handshake,
             )
+            if closed_idle:
+                log_event(
+                    "info",
+                    "net.server",
+                    "session.idle_closed",
+                    count=closed_idle,
+                )
             self._enforce_trust()
             self._send_due_heartbeats()
 
@@ -452,12 +467,34 @@ class AgentServer:
         """Disconnect authenticated sessions revoked since they connected."""
         try:
             snapshot = self.trusted.snapshot()
-        except RemoteError:
+        except RemoteError as exc:
             # Unreadable or corrupt trust store: fail closed for every
             # authenticated connection.
-            self._registry.close_untrusted(None)
+            log_event(
+                "error",
+                "net.server",
+                "trust.unreadable",
+                exc=exc,
+            )
+            closed = self._registry.close_untrusted(None)
+            if closed:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "session.revoked_closed",
+                    count=closed,
+                    fail_closed=True,
+                )
             return
-        self._registry.close_untrusted(snapshot.device_ids)
+        closed = self._registry.close_untrusted(snapshot.device_ids)
+        if closed:
+            log_event(
+                "warning",
+                "net.server",
+                "session.revoked_closed",
+                count=closed,
+                fail_closed=False,
+            )
 
     def _send_due_heartbeats(self) -> None:
         due = self._registry.due_heartbeats(
@@ -476,7 +513,14 @@ class AgentServer:
                     pack_envelope({"type": "heartbeat"}),
                     timeout=max(0.05, min(1.0, self.limits.heartbeat)),
                 )
-            except (RemoteError, OSError):
+            except (RemoteError, OSError) as exc:
+                log_event(
+                    "debug",
+                    "net.server",
+                    "heartbeat.send_failed",
+                    conn_id=record.conn_id,
+                    exc=exc,
+                )
                 self._registry.close_connection(record)
 
     def start_background(self) -> threading.Thread:
@@ -559,8 +603,20 @@ class AgentServer:
             peer_host = str(addr[0]) if addr else ""
             record = self._registry.admit(conn, peer_host)
             if record is None:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "connection.rejected",
+                    reason="limit",
+                )
                 close_socket(conn)
                 continue
+            log_event(
+                "debug",
+                "net.server",
+                "connection.accepted",
+                conn_id=record.conn_id,
+            )
             thread = threading.Thread(
                 target=self._run_connection,
                 args=(record,),
@@ -614,7 +670,14 @@ class AgentServer:
                 tls = accept_server_tls(
                     raw, context, timeout=self.limits.handshake
                 )
-            except (OSError, ssl.SSLError, RemoteError, ProtocolError):
+            except (OSError, ssl.SSLError, RemoteError, ProtocolError) as exc:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "tls.handshake_failed",
+                    conn_id=record.conn_id,
+                    exc=exc,
+                )
                 return
             if not self._registry.update_socket(record, tls):
                 return
@@ -651,8 +714,24 @@ class AgentServer:
                         device=outcome.client_id,
                         error_code=outcome.error_code,
                     )
-                except OSError:
-                    pass
+                except OSError as exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id,
+                        op="pair",
+                        exc=exc,
+                    )
+                log_event(
+                    "info" if result == "ok" else "warning",
+                    "net.server",
+                    "pair.handshake",
+                    conn_id=record.conn_id,
+                    client_id=outcome.client_id,
+                    result=result,
+                    error_code=outcome.error_code,
+                )
                 return
             if alpn != ALPN_SESSION:
                 return
@@ -662,16 +741,38 @@ class AgentServer:
             der = tls.getpeercert(binary_form=True)
             transport = MessageTransport(tls)
             if not isinstance(der, bytes) or not der:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "auth.denied",
+                    conn_id=record.conn_id,
+                    error_code="unpaired",
+                )
                 self._send_error(transport, 0, "unpaired")
                 try:
                     self.audit.write(
                         operation="session", result="denied", error_code="unpaired"
                     )
-                except OSError:
-                    pass
+                except OSError as exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id,
+                        op="session",
+                        exc=exc,
+                    )
                 return
             client_id = hashlib.sha256(der).hexdigest()
             if not self.trusted.is_trusted(client_id):
+                log_event(
+                    "warning",
+                    "net.server",
+                    "auth.denied",
+                    conn_id=record.conn_id,
+                    client_id=client_id,
+                    error_code="unpaired",
+                )
                 self._send_error(transport, 0, "unpaired")
                 try:
                     self.audit.write(
@@ -680,16 +781,43 @@ class AgentServer:
                         device=client_id,
                         error_code="unpaired",
                     )
-                except OSError:
-                    pass
+                except OSError as exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id,
+                        client_id=client_id,
+                        op="session",
+                        exc=exc,
+                    )
                 return
             record.client_id = client_id
             self._registry.set_transport(record, transport)
             self._registry.touch(record)
+            log_event(
+                "info",
+                "net.server",
+                "session.established",
+                conn_id=record.conn_id,
+                client_id=client_id,
+            )
             self._serve_session(transport, client_id, record=record)
-        except (OSError, ssl.SSLError, RemoteError, ProtocolError):
-            pass
+        except (OSError, ssl.SSLError, RemoteError, ProtocolError) as exc:
+            log_event(
+                "warning",
+                "net.server",
+                "connection.failed",
+                conn_id=record.conn_id,
+                exc=exc,
+            )
         finally:
+            log_event(
+                "debug",
+                "net.server",
+                "connection.closed",
+                conn_id=record.conn_id,
+            )
             removed = self._registry.remove(record)
             if tls is not None:
                 close_socket(tls)
@@ -747,12 +875,28 @@ class AgentServer:
                 continue
             try:
                 trust_now = self.trusted.snapshot()
-            except RemoteError:
+            except RemoteError as exc:
+                log_event(
+                    "error",
+                    "net.server",
+                    "auth.trust_error",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    exc=exc,
+                )
                 self._send_error(
                     transport, message.stream_id, "trust_error"
                 )
                 return
             if not trust_now.allows(client_id):
+                log_event(
+                    "warning",
+                    "net.server",
+                    "auth.revoked",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    stream_id=message.stream_id,
+                )
                 self._send_error(transport, message.stream_id, "unpaired")
                 return
             if op == "capabilities":
@@ -782,6 +926,14 @@ class AgentServer:
                             for item in raw_features
                             if item in SUPPORTED_FEATURES
                         ],
+                    )
+                    log_event(
+                        "debug",
+                        "net.server",
+                        "capabilities.negotiated",
+                        conn_id=record.conn_id,
+                        client_id=client_id,
+                        features=sorted(record.features),
                     )
                 try:
                     transport.send_message(
@@ -820,6 +972,16 @@ class AgentServer:
                         )
                 except RemoteError as exc:
                     code = exc.code or "internal_error"
+                    log_event(
+                        "warning",
+                        "net.server",
+                        "request.failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        error_code=code,
+                        exc=exc,
+                    )
                     self._send_error(
                         transport,
                         message.stream_id,
@@ -837,12 +999,31 @@ class AgentServer:
                             subpath=subpath_hint,
                             error_code=code,
                         )
-                    except OSError:
-                        pass
+                    except OSError as audit_exc:
+                        log_event(
+                            "warning",
+                            "net.audit",
+                            "audit.write_failed",
+                            conn_id=record.conn_id
+                            if record is not None
+                            else None,
+                            client_id=client_id,
+                            op=op,
+                            exc=audit_exc,
+                        )
                     if code in ("unpaired", "trust_error"):
                         return
                     continue
-                except Exception:
+                except Exception as exc:  # noqa: BLE001
+                    log_event(
+                        "error",
+                        "net.server",
+                        "request.internal_error",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=exc,
+                    )
                     self._send_error(
                         transport, message.stream_id, "internal_error"
                     )
@@ -855,8 +1036,18 @@ class AgentServer:
                             subpath=subpath_hint,
                             error_code="internal_error",
                         )
-                    except OSError:
-                        pass
+                    except OSError as audit_exc:
+                        log_event(
+                            "warning",
+                            "net.audit",
+                            "audit.write_failed",
+                            conn_id=record.conn_id
+                            if record is not None
+                            else None,
+                            client_id=client_id,
+                            op=op,
+                            exc=audit_exc,
+                        )
                     continue
                 try:
                     ok_header = {"ok": True, **execution.safe_state()}
@@ -894,6 +1085,16 @@ class AgentServer:
             except RemoteError as exc:
                 code = exc.code or "internal_error"
                 args = exc.args_data
+                log_event(
+                    "warning",
+                    "net.server",
+                    "request.failed",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    op=op,
+                    error_code=code,
+                    exc=exc,
+                )
                 self._send_error(transport, message.stream_id, code, args)
                 try:
                     self.audit.write(
@@ -904,10 +1105,28 @@ class AgentServer:
                         subpath=subpath,
                         error_code=code,
                     )
-                except OSError:
-                    pass
+                except OSError as audit_exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=audit_exc,
+                    )
                 continue
-            except UsageError:
+            except UsageError as exc:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "request.failed",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    op=op,
+                    error_code="invalid_path",
+                    exc=exc,
+                )
                 self._send_error(
                     transport, message.stream_id, "invalid_path"
                 )
@@ -920,10 +1139,28 @@ class AgentServer:
                         subpath=subpath,
                         error_code="invalid_path",
                     )
-                except OSError:
-                    pass
+                except OSError as audit_exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=audit_exc,
+                    )
                 continue
-            except LockError:
+            except LockError as exc:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "request.failed",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    op=op,
+                    error_code="lock_busy",
+                    exc=exc,
+                )
                 self._send_error(
                     transport,
                     message.stream_id,
@@ -939,10 +1176,28 @@ class AgentServer:
                         subpath=subpath,
                         error_code="lock_busy",
                     )
-                except OSError:
-                    pass
+                except OSError as audit_exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=audit_exc,
+                    )
                 continue
-            except TableError:
+            except TableError as exc:
+                log_event(
+                    "warning",
+                    "net.server",
+                    "request.failed",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    op=op,
+                    error_code="table_error",
+                    exc=exc,
+                )
                 self._send_error(
                     transport, message.stream_id, "table_error"
                 )
@@ -955,11 +1210,29 @@ class AgentServer:
                         subpath=subpath,
                         error_code="table_error",
                     )
-                except OSError:
-                    pass
+                except OSError as audit_exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=audit_exc,
+                    )
                 continue
-            except (ScanError, RootError, PortableError, QfsError):
+            except (ScanError, RootError, PortableError, QfsError) as exc:
                 code = "hash_failed" if op == "hash" else "internal_error"
+                log_event(
+                    "error",
+                    "net.server",
+                    "request.failed",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    op=op,
+                    error_code=code,
+                    exc=exc,
+                )
                 self._send_error(transport, message.stream_id, code)
                 try:
                     self.audit.write(
@@ -970,10 +1243,27 @@ class AgentServer:
                         subpath=subpath,
                         error_code=code,
                     )
-                except OSError:
-                    pass
+                except OSError as audit_exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=audit_exc,
+                    )
                 continue
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    "error",
+                    "net.server",
+                    "request.internal_error",
+                    conn_id=record.conn_id if record is not None else None,
+                    client_id=client_id,
+                    op=op,
+                    exc=exc,
+                )
                 self._send_error(
                     transport, message.stream_id, "internal_error"
                 )
@@ -986,8 +1276,16 @@ class AgentServer:
                         subpath=subpath,
                         error_code="internal_error",
                     )
-                except OSError:
-                    pass
+                except OSError as audit_exc:
+                    log_event(
+                        "warning",
+                        "net.audit",
+                        "audit.write_failed",
+                        conn_id=record.conn_id if record is not None else None,
+                        client_id=client_id,
+                        op=op,
+                        exc=audit_exc,
+                    )
                 continue
             ok_header = dict(response_header)
             ok_header["ok"] = True
@@ -1140,6 +1438,11 @@ class AgentServer:
                     tr("远端目标正被其他操作占用：{root}").format(root=alias),
                     code="lock_busy",
                     args={"root": alias},
+                ) from exc
+            except TableVersionError as exc:
+                raise RemoteError(
+                    tr("远端哈希表版本过旧，请先运行 qfs hash 重新建表。"),
+                    code="table_rebuild_required",
                 ) from exc
             try:
                 if len(snapshot.entries) > DEFAULT_MAX_ENTRIES:

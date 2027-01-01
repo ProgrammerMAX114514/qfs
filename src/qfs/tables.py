@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import time
 import uuid
@@ -25,11 +24,10 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from qfs import __version__
-from qfs.errors import QfsError, RootError, TableError
+from qfs.errors import QfsError, RootError, TableError, TableVersionError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.fs import (
-    api_path,
     atomic_replace,
     ensure_state_subdir,
     fsync_path,
@@ -40,7 +38,7 @@ from qfs.fs import (
 from qfs.models import Entry, EntryKind, HashSnapshot, Role
 from qfs.pathprofiles import PathProfile, default_profile, resolve_profile
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _ROLE_FILES = {
     Role.SRC: "hashes-src.sqlite3",
     Role.DST: "hashes-dst.sqlite3",
@@ -57,7 +55,9 @@ CREATE TABLE entries (
     kind TEXT NOT NULL CHECK (kind IN ('file', 'dir', 'special')),
     size INTEGER,
     mtime_ns INTEGER,
-    digest BLOB
+    digest BLOB,
+    ctime_ns INTEGER,
+    file_id TEXT
 );
 """
 
@@ -88,6 +88,21 @@ def _validate_entry_for_write(
     if entry.path_key != make_path_key(entry.rel_path, active_profile):
         raise TableError(
             tr("路径键与相对路径不一致：{path}").format(path=entry.rel_path)
+        )
+    if entry.ctime_ns is not None and (
+        not isinstance(entry.ctime_ns, int)
+        or isinstance(entry.ctime_ns, bool)
+    ):
+        raise TableError(
+            tr("条目指纹无效：{path}").format(path=entry.rel_path)
+        )
+    if entry.file_id is not None and (
+        not isinstance(entry.file_id, str)
+        or not entry.file_id
+        or len(entry.file_id) > 256
+    ):
+        raise TableError(
+            tr("条目指纹无效：{path}").format(path=entry.rel_path)
         )
     if entry.kind is EntryKind.FILE:
         if entry.size is None or entry.size < 0 or entry.mtime_ns is None:
@@ -125,12 +140,14 @@ def _insert_rows(
                 entry.size,
                 entry.mtime_ns,
                 entry.digest,
+                entry.ctime_ns,
+                entry.file_id,
             )
         )
     conn.executemany(
         "INSERT OR REPLACE INTO entries"
-        " (path_key, rel_path, kind, size, mtime_ns, digest)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
+        " (path_key, rel_path, kind, size, mtime_ns, digest, ctime_ns, file_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
 
@@ -244,13 +261,37 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
         created_ns = int(meta["created_ns"])
         entries: dict[str, Entry] = {}
         cursor = conn.execute(
-            "SELECT path_key, rel_path, kind, size, mtime_ns, digest FROM entries"
+            "SELECT path_key, rel_path, kind, size, mtime_ns, digest,"
+            " ctime_ns, file_id FROM entries"
         )
-        for path_key, rel_path, kind_text, size, mtime_ns, digest_blob in cursor:
+        for (
+            path_key,
+            rel_path,
+            kind_text,
+            size,
+            mtime_ns,
+            digest_blob,
+            ctime_ns,
+            file_id,
+        ) in cursor:
             _validate_rel_path_as_table(rel_path, profile)
             if path_key != make_path_key(rel_path, profile):
                 raise TableError(
                     tr("路径键不匹配：{path}").format(path=rel_path)
+                )
+            if ctime_ns is not None and (
+                not isinstance(ctime_ns, int) or isinstance(ctime_ns, bool)
+            ):
+                raise TableError(
+                    tr("条目指纹无效：{path}").format(path=rel_path)
+                )
+            if file_id is not None and (
+                not isinstance(file_id, str)
+                or not file_id
+                or len(file_id) > 256
+            ):
+                raise TableError(
+                    tr("条目指纹无效：{path}").format(path=rel_path)
                 )
             try:
                 kind = EntryKind(kind_text)
@@ -276,6 +317,8 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
                     size=size,
                     mtime_ns=mtime_ns,
                     digest=digest_blob,
+                    ctime_ns=ctime_ns,
+                    file_id=file_id,
                 )
             else:
                 if digest_blob is not None:
@@ -288,6 +331,8 @@ def load_snapshot(root: Path, role: Role, *, hint: str | None = None) -> HashSna
                     kind=kind,
                     size=size if isinstance(size, int) else None,
                     mtime_ns=mtime_ns if isinstance(mtime_ns, int) else None,
+                    ctime_ns=ctime_ns,
+                    file_id=file_id,
                 )
             entries[path_key] = entry
         return HashSnapshot(
@@ -340,10 +385,27 @@ def _check_meta(meta: dict[str, str], role: Role) -> None:
             tr("哈希表缺少元数据：{missing}").format(missing=", ".join(missing))
         )
     if meta["schema_version"] != str(SCHEMA_VERSION):
+        recorded = meta["schema_version"]
+        try:
+            recorded_number = int(recorded)
+        except ValueError:
+            recorded_number = None
+        if (
+            recorded_number is not None
+            and 0 < recorded_number < SCHEMA_VERSION
+        ):
+            raise TableVersionError(
+                tr(
+                    "哈希表版本过旧：{version}（当前为 {current}）；"
+                    "请先运行 qfs hash 重新建表。"
+                ).format(version=recorded, current=SCHEMA_VERSION),
+                found=recorded_number,
+                current=SCHEMA_VERSION,
+            )
         raise TableError(
             tr(
                 "不支持的哈希表版本：{version}（当前为 {current}），请重新建表。"
-            ).format(version=meta["schema_version"], current=SCHEMA_VERSION)
+            ).format(version=recorded, current=SCHEMA_VERSION)
         )
     if meta["role"] != role.value:
         raise TableError(

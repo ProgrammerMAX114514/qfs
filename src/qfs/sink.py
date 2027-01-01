@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +34,7 @@ from qfs.fs import (
     atomic_replace,
     ensure_safe_parents,
     ensure_state_subdir,
+    file_fingerprint,
     fs_join,
     fsync_path,
 )
@@ -492,6 +494,14 @@ class LocalFileSink:
                 remove_qfs_file(self.meta_path)
             except (OSError, TransferError):
                 pass
+            ctime_ns: int | None = None
+            file_id: str | None = None
+            try:
+                ctime_ns, file_id = file_fingerprint(
+                    os.lstat(api_path(self.target))
+                )
+            except OSError:
+                pass
             return Entry(
                 rel_path=self.target_rel,
                 path_key=self.target_key,
@@ -499,6 +509,8 @@ class LocalFileSink:
                 size=self.entry.size,
                 mtime_ns=self.entry.mtime_ns,
                 digest=self._digest,
+                ctime_ns=ctime_ns,
+                file_id=file_id,
             )
         except BaseException:
             self.close_handle()

@@ -31,7 +31,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from qfs import safeio
+from qfs.errors import QfsError
 from qfs.i18n import tr
+from qfs.log import log_event
 from qfs.net.identity import ensure_private_dir, iso_now, restrict_private
 
 _MAX_AUDIT_BYTES = 10 * 1024 * 1024
@@ -344,9 +346,16 @@ class AuditLog:
         except BaseException as exc:
             try:
                 tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as cleanup_exc:
+                log_event(
+                    "debug",
+                    "net.audit",
+                    "temp_cleanup_failed",
+                    exc=cleanup_exc,
+                )
             if isinstance(exc, AuditError):
+                raise
+            if not isinstance(exc, Exception):
                 raise
             raise AuditError(
                 tr("写入审计日志失败：{error}").format(error=exc)
@@ -387,7 +396,13 @@ class AuditLog:
             key = self._read_key_locked()
             try:
                 restrict_private(self.key_path, directory=False)
-            except Exception as exc:
+            except (OSError, ValueError, QfsError) as exc:
+                log_event(
+                    "warning",
+                    "net.audit",
+                    "audit.key_permission_failed",
+                    exc=exc,
+                )
                 raise AuditError(
                     tr("审计密钥无效：{path}").format(path=self.key_path)
                 ) from exc
@@ -422,7 +437,13 @@ class AuditLog:
             os.close(fd)
         try:
             restrict_private(self.key_path, directory=False)
-        except Exception as exc:
+        except (OSError, ValueError, QfsError) as exc:
+            log_event(
+                "warning",
+                "net.audit",
+                "audit.key_permission_failed",
+                exc=exc,
+            )
             raise AuditError(
                 tr("审计密钥无效：{path}").format(path=self.key_path)
             ) from exc
@@ -542,7 +563,7 @@ class AuditLog:
         try:
             os.replace(self.path, self.rotated_path)
             restrict_private(self.rotated_path, directory=False)
-        except BaseException as exc:
+        except (OSError, ValueError, QfsError) as exc:
             raise AuditError(
                 tr("写入审计日志失败：{error}").format(error=exc)
             ) from exc
@@ -939,7 +960,7 @@ class AuditLog:
             finally:
                 os.close(fd)
             restrict_private(self.path, directory=False)
-        except BaseException as exc:
+        except (OSError, ValueError, QfsError) as exc:
             if isinstance(exc, AuditError):
                 raise
             raise AuditError(
@@ -965,7 +986,7 @@ class AuditLog:
         try:
             os.replace(self.path, self.rotated_path)
             restrict_private(self.rotated_path, directory=False)
-        except BaseException as exc:
+        except (OSError, ValueError, QfsError) as exc:
             raise AuditError(
                 tr("写入审计日志失败：{error}").format(error=exc)
             ) from exc
@@ -1038,6 +1059,18 @@ class AuditLog:
                     rotated_size=rotated_size,
                 )
                 self._write_head_locked(new_head)
+                log_event(
+                    "debug",
+                    "net.audit",
+                    "audit.recorded",
+                    operation=operation,
+                    result=result,
+                    device=device,
+                    alias=alias,
+                    subpath=subpath,
+                    error_code=error_code,
+                    bytes_transferred=bytes_transferred,
+                )
 
     # ---- verification ---------------------------------------------------
 
