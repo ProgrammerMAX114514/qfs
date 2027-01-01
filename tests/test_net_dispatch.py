@@ -51,7 +51,7 @@ class _FakePeer:
                     continue
                 try:
                     header, body = unpack_envelope(message.payload)
-                except Exception:
+                except Exception:  # noqa: BLE001
                     continue
                 op = header.get("op")
                 if isinstance(op, str):
@@ -243,7 +243,7 @@ def test_dispatcher_call_cancel_event_wakes_waiter() -> None:
         def caller() -> None:
             try:
                 dispatcher.call("roots_list", {}, cancel_event=cancel)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
 
         thread = threading.Thread(target=caller, daemon=True)
@@ -273,7 +273,7 @@ def test_send_stall_aborts_connection() -> None:
             dispatcher.send_message(
                 FrameType.REQUEST, 1, b"x" * (8 * 1024 * 1024)
             )
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
     thread = threading.Thread(target=sender, daemon=True)

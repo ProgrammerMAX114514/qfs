@@ -31,7 +31,6 @@ from typing import Any
 from qfs.agent_config import AgentConfig, resolve_target
 from qfs.errors import (
     LockError,
-    PlanError,
     PortableError,
     ProtocolError,
     QfsError,
@@ -1015,7 +1014,7 @@ class AgentServer:
                     if code in ("unpaired", "trust_error"):
                         return
                     continue
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     log_event(
                         "error",
                         "net.server",
@@ -1255,7 +1254,7 @@ class AgentServer:
                         exc=audit_exc,
                     )
                 continue
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 log_event(
                     "error",
                     "net.server",

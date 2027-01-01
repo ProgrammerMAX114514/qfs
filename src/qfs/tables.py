@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import time
 import uuid
@@ -29,7 +28,6 @@ from qfs.errors import QfsError, RootError, TableError, TableVersionError
 from qfs.exclude import ExcludeRules
 from qfs.i18n import tr
 from qfs.fs import (
-    api_path,
     atomic_replace,
     ensure_state_subdir,
     fsync_path,

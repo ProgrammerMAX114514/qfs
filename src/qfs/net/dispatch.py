@@ -299,7 +299,7 @@ class Dispatcher:
         for handler in handlers:
             try:
                 handler.set_error(fatal)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 log_event(
                     "debug",
                     "net.client",
@@ -410,7 +410,7 @@ class Dispatcher:
                     on_activity=self._touch_activity
                 )
                 self._dispatch(message)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if self._stop.is_set():
                 return
             if isinstance(exc, RemoteError):
@@ -428,7 +428,7 @@ class Dispatcher:
         if handler is not None:
             try:
                 handler.feed(message)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 log_event(
                     "warning",
                     "net.client",
@@ -606,7 +606,7 @@ class Dispatcher:
                     ):
                         try:
                             progress(control_header)
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001
                             log_event(
                                 "warning",
                                 "net.client",

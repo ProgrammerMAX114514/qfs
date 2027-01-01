@@ -20,7 +20,6 @@ import math
 import os
 import select
 import shutil
-import sys
 import threading
 import time
 from collections.abc import Callable, Sequence

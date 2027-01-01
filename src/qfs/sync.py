@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from qfs.concurrency import TaskPool, worker_limits
 from qfs.control import TransferControl
@@ -33,7 +33,6 @@ from qfs.errors import (
     PlanError,
     QfsError,
     RootError,
-    TransferError,
     UsageError,
 )
 from qfs.exclude import ExcludeRules
@@ -913,8 +912,6 @@ def prepare_sync_locked(
             )
         )
 
-    src_snapshot = src_build.snapshot
-    dst_snapshot = dst_build.snapshot
     emit(tr("[3/4] 对比哈希表……"))
     plan, obstacles, validation_error = finalize_plan(
         dst,

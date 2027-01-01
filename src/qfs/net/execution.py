@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 import uuid
@@ -47,14 +46,12 @@ from qfs.execution_store import (
 )
 from qfs.exclude import ExcludeRules
 from qfs.fs import (
-    _stat_is_reparse,
-    api_path,
     free_space,
     locked_roots,
 )
 from qfs.i18n import tr
 from qfs.log import log_event
-from qfs.models import Entry, EntryKind, HashSnapshot, Role, TransferItem
+from qfs.models import Entry, HashSnapshot, Role, TransferItem
 from qfs.net.permissions import RootMode, mode_allows
 from qfs.net.protocol import FrameType, pack_envelope, unpack_envelope
 from qfs.net.transport import MessageTransport
@@ -64,7 +61,6 @@ from qfs.portable import decode_snapshot, from_hash_snapshot, to_hash_snapshot
 from qfs.sink import (
     CHECKPOINT_BYTES,
     CHECKPOINT_SECONDS,
-    COPY_CHUNK,
     DigestMismatchError,
     LocalFileSink,
     PrefixValidationError,
@@ -425,7 +421,7 @@ class AgentExecution:
             execution.lock_context = lock_context
             try:
                 execution._prepare()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 log_event(
                     "warning",
                     "net.execution",
@@ -451,7 +447,7 @@ class AgentExecution:
                 obstacles=len(obstacles),
             )
             return execution
-        except BaseException:
+        except BaseException:  # noqa: BLE001
             if not locals().get("execution", None):
                 try:
                     lock_context.__exit__(None, None, None)
@@ -663,7 +659,7 @@ class AgentExecution:
                     )
         except RemoteError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             log_event(
                 "warning",
                 "net.execution",
@@ -1179,7 +1175,7 @@ def serve_execution(
                         exc=exc,
                     )
                     execution.send_error(message.stream_id, "table_error")
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     log_event(
                         "error",
                         "net.execution",

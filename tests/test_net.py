@@ -47,10 +47,8 @@ from qfs.net.protocol import (
 )
 from qfs.net.transport import (
     ALPN_PAIR,
-    ALPN_SESSION,
     MessageTransport,
     accept_server_tls,
-    create_pair_client_ssl_context,
     create_server_ssl_context,
 )
 from qfs.net.uri import (
@@ -292,7 +290,7 @@ def _run_pairing_server(
                         )
                     )
                 tls.close()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 outcome.setdefault("errors", []).append(repr(exc))
         finally:
             server.close()
@@ -443,7 +441,6 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
     def serve_fake() -> None:
         conn, _addr = server.accept()
         try:
-            context = create_pair_client_ssl_context()
             # Reuse client context for server side with the fake cert/key.
             server_ctx = __import__("ssl").SSLContext(
                 __import__("ssl").PROTOCOL_TLS_SERVER
@@ -473,7 +470,7 @@ def test_pairing_invitation_expiry_attempts_and_cert_mismatch(tmp_path) -> None:
             except RemoteError:
                 pass
             transport.close()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             server_errors.append(repr(exc))
         finally:
             server.close()

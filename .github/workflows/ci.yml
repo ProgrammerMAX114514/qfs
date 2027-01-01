@@ -45,6 +45,12 @@ jobs:
           set -euo pipefail
           .venv/Scripts/python.exe tools/release.py verify
 
+      - name: Run linter
+        shell: bash
+        run: |
+          set -euo pipefail
+          .venv/Scripts/ruff.exe check src tests tools
+
       - name: Run full test suite
         shell: bash
         env:

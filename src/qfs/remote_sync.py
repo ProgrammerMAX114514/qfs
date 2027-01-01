@@ -28,7 +28,6 @@ from qfs.control import TransferControl, _CpuSampler
 from qfs.errors import (
     CancelledError,
     PlanError,
-    QfsError,
     RemoteError,
     UsageError,
 )
@@ -450,7 +449,7 @@ def prepare_remote_sync(
                 if handler is not None:
                     try:
                         handler(header)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         log_event(
                             "warning",
                             "remote_sync",
@@ -470,7 +469,7 @@ def prepare_remote_sync(
                         jobs=options.jobs,
                         progress=on_remote_progress,
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     remote_error = exc
                     cancel_bridge.set()
                 finally:
@@ -494,14 +493,14 @@ def prepare_remote_sync(
                     progress=src_progress,
                     cancel_event=cancel_bridge,  # type: ignore[arg-type]
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 local_error = exc
 
             if local_error is not None:
                 if not remote_done.is_set():
                     try:
                         session.close()
-                    except Exception as close_exc:
+                    except Exception as close_exc:  # noqa: BLE001
                         log_event(
                             "debug",
                             "remote_sync",
@@ -547,7 +546,7 @@ def prepare_remote_sync(
                 if cancel_event is not None and cancel_event.is_set():
                     try:
                         session.close()
-                    except Exception as close_exc:
+                    except Exception as close_exc:  # noqa: BLE001
                         log_event(
                             "debug",
                             "remote_sync",

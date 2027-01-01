@@ -397,7 +397,7 @@ def _secure_log_file(path: Path) -> None:
             restrict_private(path, directory=False)
         else:
             os.chmod(path, 0o600)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         raise OSError(
             f"cannot restrict log file permissions: {type(exc).__name__}"
         ) from exc
@@ -435,7 +435,7 @@ def _handle_write_failure(exc: BaseException) -> None:
             file=sys.stderr,
             flush=True,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -465,7 +465,7 @@ def _write_line(line: bytes) -> None:
             finally:
                 os.close(fd)
             _secure_log_file(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             _handle_write_failure(exc)
 
 
@@ -520,7 +520,7 @@ def log_event(
             sort_keys=True,
             default=str,
         ).encode("utf-8")
-    except Exception as exc2:
+    except Exception as exc2:  # noqa: BLE001
         _handle_write_failure(exc2)
         return
     _write_line(line)

@@ -16,12 +16,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from qfs import cli
-from qfs.agent_cli import run_pair_command
 from qfs.agent_config import (
     AgentConfigStore,
     effective_config,
@@ -34,8 +32,6 @@ from qfs.net.client import (
 )
 from qfs.net.identity import (
     PeerStore,
-    TrustedClients,
-    client_state_dir,
     load_or_create_identity,
 )
 from qfs.net.limits import NetLimits

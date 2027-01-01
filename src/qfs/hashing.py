@@ -19,7 +19,6 @@ from __future__ import annotations
 import os
 import stat
 import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -31,7 +30,6 @@ from qfs.concurrency import run_jobs, worker_limits
 from qfs.errors import (
     CancelledError,
     ScanError,
-    TableError,
     TableVersionError,
 )
 from qfs.exclude import ExcludeRules
@@ -41,10 +39,9 @@ from qfs.fs import (
     _stat_is_reparse,
     api_path,
     file_fingerprint,
-    make_path_key,
     scan_tree,
 )
-from qfs.models import Entry, EntryKind, HashSnapshot, JobOutcome, Role
+from qfs.models import Entry, EntryKind, HashSnapshot, Role
 from qfs.pathprofiles import default_profile_name
 from qfs.tables import (
     load_snapshot,
@@ -56,7 +53,7 @@ _READ_CHUNK = 1024 * 1024
 _MMAP_THRESHOLD = 8 * 1024 * 1024
 
 if TYPE_CHECKING:
-    from qfs.ui import HashProgressUI
+    pass
 
 
 class HashProgressSink(Protocol):

@@ -18,7 +18,7 @@ import json
 
 import pytest
 
-from qfs import hashing, log
+from qfs import hashing
 from qfs.errors import QfsError, RemoteError
 from qfs.log import configure_logging, reset_logging
 from qfs.net import audit as audit_module
