@@ -15,8 +15,12 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from tools import devtool
 
@@ -298,3 +302,240 @@ def test_gpg_health_paths(monkeypatch, capsys) -> None:
     code, info = devtool.gpg_health()
     assert code == 2
     assert info["ok"] is False
+
+
+def test_signature_policy_helpers_and_allowed_signers(tmp_path) -> None:
+    raw_merge = (
+        "tree abc\n"
+        "parent a\n"
+        "parent b\n"
+        "author A <a@example.com> 1700000000 +0000\n"
+        "committer B <b@example.com> 1700000000 +0000\n"
+        "\nmerge\n"
+    )
+    assert devtool.commit_parent_count(raw_merge) == 2
+    assert devtool.is_dependabot_commit(raw_merge) is False
+    raw_dependabot = (
+        "tree abc\n"
+        "parent a\n"
+        "author dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com> 1700000000 +0000\n"
+        "committer GitHub <noreply@github.com> 1700000000 +0000\n"
+        "\nbump\n"
+    )
+    assert devtool.is_dependabot_commit(raw_dependabot) is True
+    author, committer = devtool.commit_identities(raw_merge)
+    assert author == ("A", "a@example.com")
+    assert committer == ("B", "b@example.com")
+
+    maintainer = "A" * 40
+    web_flow = "B" * 40
+    unknown = "C" * 40
+    assert devtool.evaluate_signer_policy(
+        maintainer,
+        allowed_signers={maintainer},
+        is_merge=False,
+        is_dependabot=False,
+    ) == (True, "maintainer", None)
+    ok, kind, error = devtool.evaluate_signer_policy(
+        web_flow,
+        allowed_signers={maintainer},
+        web_flow=frozenset({web_flow}),
+        is_merge=False,
+        is_dependabot=False,
+    )
+    assert not ok and kind == "web-flow" and "合并提交" in error
+    assert devtool.evaluate_signer_policy(
+        web_flow,
+        allowed_signers={maintainer},
+        web_flow=frozenset({web_flow}),
+        is_merge=True,
+        is_dependabot=False,
+    ) == (True, "web-flow", None)
+    assert devtool.evaluate_signer_policy(
+        web_flow,
+        allowed_signers={maintainer},
+        web_flow=frozenset({web_flow}),
+        is_merge=False,
+        is_dependabot=True,
+    ) == (True, "web-flow", None)
+    ok, kind, error = devtool.evaluate_signer_policy(
+        unknown,
+        allowed_signers={maintainer},
+        web_flow=frozenset({web_flow}),
+        is_merge=True,
+        is_dependabot=False,
+    )
+    assert not ok and kind == "unknown" and "不在允许列表" in error
+
+    assert (
+        devtool.extract_validsig(
+            f"[GNUPG:] GOODSIG 1234 User\n[GNUPG:] VALIDSIG {maintainer.lower()} 2026\n"
+        )
+        == maintainer
+    )
+    assert devtool.extract_validsig("[GNUPG:] GOODSIG 1234 User\n") is None
+
+    valid = tmp_path / "signers.txt"
+    valid.write_text(
+        f"# comment\n\n{maintainer.lower()} Maintainer\n{web_flow}\n",
+        encoding="utf-8",
+    )
+    assert devtool.load_allowed_signers(valid) == {maintainer, web_flow}
+    bad = tmp_path / "bad-signers.txt"
+    bad.write_text("not-a-fingerprint\n", encoding="utf-8")
+    with pytest.raises(devtool.DevtoolError, match="格式无效"):
+        devtool.load_allowed_signers(bad)
+    empty = tmp_path / "empty-signers.txt"
+    empty.write_text("# only comments\n", encoding="utf-8")
+    with pytest.raises(devtool.DevtoolError, match="没有任何有效指纹"):
+        devtool.load_allowed_signers(empty)
+    with pytest.raises(devtool.DevtoolError, match="无法读取"):
+        devtool.load_allowed_signers(tmp_path / "missing.txt")
+
+
+def test_signed_commit_strict_policy_with_temp_gpg(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    gpg = devtool._find_gpg(None)
+    if gpg is None:
+        pytest.skip("gpg not available")
+    git = devtool.resolve_git()
+    home = tmp_path / "gnupg"
+    home.mkdir()
+    env = dict(os.environ, GNUPGHOME=str(home))
+
+    def run(command, **kwargs):
+        return subprocess.run(
+            command,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **kwargs,
+        )
+
+    try:
+        generated = run(
+            [
+                gpg,
+                "--batch",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase",
+                "",
+                "--quick-generate-key",
+                "QFS Test <qfs-test@example.com>",
+                "ed25519",
+                "sign",
+                "0",
+            ]
+        )
+        if generated.returncode != 0:
+            pytest.skip("cannot generate temporary gpg key")
+        listing = run(
+            [
+                gpg,
+                "--batch",
+                "--with-colons",
+                "--list-keys",
+                "qfs-test@example.com",
+            ]
+        )
+        assert listing.returncode == 0
+        fingerprint = next(
+            line.split(":")[9]
+            for line in listing.stdout.splitlines()
+            if line.startswith("fpr:")
+        )
+        repo = _init_repo(tmp_path / "signed-repo")
+        _git(repo, "config", "user.name", "QFS Test")
+        _git(repo, "config", "user.email", "qfs-test@example.com")
+        _git(repo, "config", "commit.gpgsign", "true")
+        _git(repo, "config", "user.signingkey", fingerprint)
+        _git(repo, "config", "gpg.program", gpg)
+        for name, message in (("a.txt", "base"), ("b.txt", "second")):
+            (repo / name).write_text(message + "\n", encoding="utf-8")
+            run([git, "-C", str(repo), "add", name], check=True)
+            committed = run(
+                [git, "-C", str(repo), "commit", "-m", message]
+            )
+            assert committed.returncode == 0, committed.stderr
+        base = _git(repo, "rev-parse", "HEAD~1").stdout.strip()
+
+        allowed = tmp_path / "allowed.txt"
+        allowed.write_text(fingerprint + "\n", encoding="utf-8")
+        results = devtool.inspect_signatures(
+            repo,
+            base=base,
+            mode="pr",
+            crypto=True,
+            allowed_signers_file=allowed,
+            env={"GNUPGHOME": str(home)},
+        )
+        assert len(results) == 1
+        item = results[0]
+        assert item["signed"] is True
+        assert item["crypto_ok"] is True
+        assert item["policy_ok"] is True
+        assert item["signer"] == "maintainer"
+        assert item["fingerprint"] == fingerprint
+
+        disallowed = tmp_path / "disallowed.txt"
+        disallowed.write_text("0" * 40 + "\n", encoding="utf-8")
+        results = devtool.inspect_signatures(
+            repo,
+            base=base,
+            mode="pr",
+            crypto=True,
+            allowed_signers_file=disallowed,
+            env={"GNUPGHOME": str(home)},
+        )
+        assert results[0]["crypto_ok"] is False
+        assert results[0]["policy_ok"] is False
+        assert "不在允许列表" in results[0]["error"]
+
+        monkeypatch.setenv("GNUPGHOME", str(home))
+        code = devtool.main(
+            [
+                "check-signatures",
+                "--root",
+                str(repo),
+                "--crypto",
+                "--mode",
+                "pr",
+                "--base",
+                base,
+                "--allowed-signers-file",
+                str(allowed),
+            ]
+        )
+        assert code == 0
+        assert "签名有效" in capsys.readouterr().out
+        code = devtool.main(
+            [
+                "check-signatures",
+                "--root",
+                str(repo),
+                "--crypto",
+                "--mode",
+                "pr",
+                "--base",
+                base,
+                "--allowed-signers-file",
+                str(disallowed),
+            ]
+        )
+        assert code == 1
+    finally:
+        run([gpg, "--homedir", str(home), "--kill", "gpg-agent"])
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_strict_signature_mode_requires_flags(capsys) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        devtool.main(["check-signatures", "--mode", "pr"])
+    assert excinfo.value.code == 2
+    with pytest.raises(SystemExit) as excinfo:
+        devtool.main(["check-signatures", "--allowed-signers-file", "x"])
+    assert excinfo.value.code == 2

@@ -1,0 +1,3 @@
+# Trusted maintainer commit-signing fingerprints for CI verification.
+# Keep in sync with .github/gpg-public-key.asc.
+D6FAD759051DA321E8E723DA21A0EACC0DBA059C ProgrammerMAX114514 (ed25519 Git Key)

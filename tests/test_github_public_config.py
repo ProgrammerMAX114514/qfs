@@ -89,9 +89,28 @@ def test_ci_workflow_contract() -> None:
         "pytest -p no:cacheprovider",
         "tools/devtool.py check-text",
         "tools/devtool.py check-signatures",
+        "pull_request.head.sha",
+        ".github/gpg-allowed-signers",
+        ".github/gpg-web-flow.asc",
+        "MSYS2_ENV_CONV_EXCL",
+        '--crypto --mode "$mode" --base "$base_sha" --allowed-signers-file "$allowed_file"',
     ):
         assert needle in text, needle
     assert "contents: write" not in text
+
+
+def test_signature_policy_files_and_release_keyring_separation() -> None:
+    allowed = _read(".github/gpg-allowed-signers")
+    assert "D6FAD759051DA321E8E723DA21A0EACC0DBA059C" in allowed
+    assert "PRIVATE KEY" not in allowed
+    web_flow = _read(".github/gpg-web-flow.asc")
+    assert web_flow.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+    assert "-----END PGP PUBLIC KEY BLOCK-----" in web_flow
+    assert "PRIVATE KEY" not in web_flow
+    release = _read(".github/workflows/release.yml")
+    assert "gnupg-release" in release
+    assert "gpg-allowed-signers" not in release
+    assert "gpg-web-flow" not in release
 
 
 def test_build_backend_and_build_group_are_pinned() -> None:

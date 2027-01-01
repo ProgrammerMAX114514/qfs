@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -72,6 +73,7 @@ def _git(
     *args: str,
     timeout: float = 60.0,
     check: bool = False,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     command = [resolve_git(), "-C", str(root), *args]
     try:
@@ -83,6 +85,7 @@ def _git(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise DevtoolError(f"运行 git 失败：{exc}") from exc
@@ -382,16 +385,171 @@ def commit_subject(raw_commit: str) -> str:
     return ""
 
 
+FINGERPRINT_RE = re.compile(r"[0-9A-Fa-f]{40}(?:[0-9A-Fa-f]{24})?")
+_VALIDSIG_RE = re.compile(
+    r"^\[GNUPG:\]\s+VALIDSIG\s+([0-9A-Fa-f]{40}(?:[0-9A-Fa-f]{24})?)\b",
+    re.MULTILINE,
+)
+_IDENTITY_LINE_RE = re.compile(
+    r"^(author|committer) (.*) <([^<>]*)> (\d+) ([+-]\d{4})$"
+)
+WEB_FLOW_FINGERPRINTS = frozenset(
+    {
+        "5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23",
+        "968479A1AFF927E37D1A566BB5690EEEBB952194",
+    }
+)
+_DEPENDABOT_EMAILS = frozenset(
+    {
+        "dependabot[bot]@users.noreply.github.com",
+        "49699333+dependabot[bot]@users.noreply.github.com",
+    }
+)
+
+
+def split_commit_header(raw_commit: str) -> list[str]:
+    return raw_commit.partition("\n\n")[0].split("\n")
+
+
+def commit_parent_count(raw_commit: str) -> int:
+    return sum(
+        1 for line in split_commit_header(raw_commit) if line.startswith("parent ")
+    )
+
+
+def commit_identities(raw_commit: str) -> tuple[tuple[str, str], tuple[str, str]]:
+    found: dict[str, tuple[str, str]] = {}
+    for line in split_commit_header(raw_commit):
+        match = _IDENTITY_LINE_RE.match(line)
+        if match is None:
+            continue
+        role, name, email, _stamp, _tz = match.groups()
+        if role not in found:
+            found[role] = (name.strip(), email.strip())
+    return found.get("author", ("", "")), found.get("committer", ("", ""))
+
+
+def is_dependabot_commit(raw_commit: str) -> bool:
+    author, committer = commit_identities(raw_commit)
+    for name, email in (author, committer):
+        if name.casefold() == "dependabot[bot]":
+            return True
+        lowered = email.casefold()
+        if lowered in _DEPENDABOT_EMAILS:
+            return True
+        if lowered.endswith("@users.noreply.github.com") and "dependabot[bot]" in lowered:
+            return True
+    return False
+
+
+def load_allowed_signers(path: Path) -> set[str]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DevtoolError(f"无法读取允许签名者文件：{path}：{exc}") from exc
+    signers: set[str] = set()
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        token = line.split(None, 1)[0]
+        if FINGERPRINT_RE.fullmatch(token) is None:
+            raise DevtoolError(
+                f"允许签名者文件第 {line_no} 行格式无效"
+            )
+        signers.add(token.upper())
+    if not signers:
+        raise DevtoolError("允许签名者文件没有任何有效指纹")
+    return signers
+
+
+def extract_validsig(output: str) -> str | None:
+    matches = _VALIDSIG_RE.findall(output)
+    if len(matches) != 1:
+        return None
+    return matches[0].upper()
+
+
+def evaluate_signer_policy(
+    fingerprint: str,
+    *,
+    allowed_signers: set[str],
+    web_flow: frozenset[str] = WEB_FLOW_FINGERPRINTS,
+    is_merge: bool,
+    is_dependabot: bool,
+) -> tuple[bool, str, str | None]:
+    normalized = fingerprint.upper()
+    if normalized in allowed_signers:
+        return True, "maintainer", None
+    if normalized in web_flow:
+        if is_merge or is_dependabot:
+            return True, "web-flow", None
+        return (
+            False,
+            "web-flow",
+            "web-flow 签名仅允许用于合并提交或 Dependabot 提交",
+        )
+    return False, "unknown", f"签名指纹不在允许列表中：{normalized}"
+
+
+def verify_commit_signature(
+    root: Path,
+    sha: str,
+    *,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, str | None, str | None]:
+    sub_env = os.environ.copy()
+    if env:
+        sub_env.update(env)
+    proc = _git(
+        root,
+        "verify-commit",
+        "--raw",
+        sha,
+        timeout=120.0,
+        env=sub_env,
+    )
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    fingerprint = extract_validsig(combined)
+    if proc.returncode != 0 or fingerprint is None:
+        details = [
+            line.strip()
+            for line in combined.splitlines()
+            if line.strip() and not line.startswith("[GNUPG:]")
+        ]
+        message = details[-1] if details else "gpg 校验失败"
+        return False, fingerprint, message
+    return True, fingerprint, None
+
+
 def inspect_signatures(
     root: Path,
     *,
     base: str | None = None,
     limit: int = 20,
     crypto: bool = False,
+    mode: str | None = None,
+    allowed_signers_file: Path | str | None = None,
+    env: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     resolved = _require_repo(root)
+    if mode not in (None, "pr", "main"):
+        raise DevtoolError(f"未知签名验证模式：{mode}")
+    allowed_signers: set[str] | None = None
+    if mode is not None:
+        if not crypto:
+            raise DevtoolError("--mode 需要同时启用 --crypto")
+        if not base:
+            raise DevtoolError("--mode 需要提供 --base")
+        if allowed_signers_file is None:
+            raise DevtoolError("--mode 需要提供 --allowed-signers-file")
+        allowed_signers = load_allowed_signers(Path(allowed_signers_file))
+    elif allowed_signers_file is not None:
+        raise DevtoolError("--allowed-signers-file 需要与 --mode 一起使用")
     limit = max(1, int(limit))
-    rev_args = ["rev-list", f"--max-count={limit}"]
+    rev_args = ["rev-list"]
+    if mode is None:
+        rev_args.append(f"--max-count={limit}")
     if base:
         exists = _git(
             resolved, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"
@@ -408,6 +566,12 @@ def inspect_signatures(
             + ((commits_proc.stderr or "").strip() or "未知错误")
         )
     shas = _lines(commits_proc.stdout)
+    if mode == "main":
+        head_proc = _git(resolved, "rev-parse", "--verify", "HEAD")
+        if head_proc.returncode == 0:
+            head_sha = head_proc.stdout.strip()
+            if head_sha and head_sha not in shas:
+                shas.insert(0, head_sha)
     results: list[dict[str, Any]] = []
     for sha in shas:
         raw_proc = _git(resolved, "cat-file", "commit", sha)
@@ -419,25 +583,50 @@ def inspect_signatures(
                     "subject": "",
                     "crypto_ok": None,
                     "error": "无法读取提交对象",
+                    "parents": 0,
+                    "author": "",
+                    "committer": "",
+                    "fingerprint": None,
+                    "signer": None,
+                    "policy_ok": None,
                 }
             )
             continue
         raw = raw_proc.stdout
+        author, committer = commit_identities(raw)
         item: dict[str, Any] = {
             "sha": sha,
             "signed": commit_has_gpgsig(raw),
             "subject": commit_subject(raw),
             "crypto_ok": None,
             "error": None,
+            "parents": commit_parent_count(raw),
+            "author": f"{author[0]} <{author[1]}>",
+            "committer": f"{committer[0]} <{committer[1]}>",
+            "fingerprint": None,
+            "signer": None,
+            "policy_ok": None,
         }
         if crypto and item["signed"]:
-            verify = _git(
-                resolved, "verify-commit", sha, timeout=120.0
+            crypto_ok, fingerprint, error = verify_commit_signature(
+                resolved, sha, env=env
             )
-            item["crypto_ok"] = verify.returncode == 0
-            if verify.returncode != 0:
-                detail = (verify.stderr or verify.stdout or "").strip()
-                item["error"] = detail.splitlines()[-1] if detail else "gpg 校验失败"
+            item["crypto_ok"] = crypto_ok
+            item["fingerprint"] = fingerprint
+            if not crypto_ok:
+                item["error"] = error
+            elif allowed_signers is not None and fingerprint is not None:
+                policy_ok, signer, policy_error = evaluate_signer_policy(
+                    fingerprint,
+                    allowed_signers=allowed_signers,
+                    is_merge=item["parents"] >= 2,
+                    is_dependabot=is_dependabot_commit(raw),
+                )
+                item["policy_ok"] = policy_ok
+                item["signer"] = signer
+                if not policy_ok:
+                    item["crypto_ok"] = False
+                    item["error"] = policy_error or "签名策略校验失败"
         results.append(item)
     return results
 
@@ -645,6 +834,19 @@ def _build_parser() -> argparse.ArgumentParser:
     sig.add_argument(
         "--crypto", action="store_true", help="对带签名的提交运行 gpg 实际校验"
     )
+    sig.add_argument(
+        "--mode",
+        choices=("pr", "main"),
+        default=None,
+        help="严格签名策略模式：pr 或 main（需同时使用 --crypto、--base 与 --allowed-signers-file）",
+    )
+    sig.add_argument(
+        "--allowed-signers-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="可信维护者指纹列表文件（自 base 可信引用提取，配合 --mode 使用）",
+    )
 
     gpg = sub.add_parser(
         "gpg-health",
@@ -718,11 +920,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"……另有 {len(findings) - args.max_reports} 个文件未显示")
             return 1
         if args.command == "check-signatures":
+            if args.mode is not None:
+                if not args.crypto or not args.base or args.allowed_signers_file is None:
+                    parser.error(
+                        "--mode 需要同时提供 --crypto、--base 与 --allowed-signers-file"
+                    )
+            elif args.allowed_signers_file is not None:
+                parser.error("--allowed-signers-file 需要与 --mode 一起使用")
             results = inspect_signatures(
                 root,
                 base=args.base,
                 limit=args.limit,
                 crypto=args.crypto,
+                mode=args.mode,
+                allowed_signers_file=args.allowed_signers_file,
             )
             if not results:
                 print("没有可检查的提交。")
