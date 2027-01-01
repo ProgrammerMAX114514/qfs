@@ -6,6 +6,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.0-beta.3] - 2027-01-01
+
 ### Added
 
 - Capability negotiation and heartbeat frames between clients and agents, with per-source pairing attempt budgets, per-source malformed-request token buckets, and a `rate_limited` pairing error.
@@ -96,7 +100,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Fixed PageDown/VT key handling in the plan pager and type-conflict quarantine scheduling in local sync.
 - Fixed Windows foreground agent not exiting on Ctrl+C (msvcrt `\x03`) and binary private-state writes adding line-ending bytes on Windows.
 
-[Unreleased]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.3...HEAD
+[0.1.0-beta.3]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.2...0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.1...0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta...0.1.0-beta.1
 [0.1.0-beta]: https://github.com/ProgrammerMAX114514/qfs/releases/tag/0.1.0-beta

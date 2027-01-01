@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+暂无。
+
+## [0.1.0-beta.3] - 2027-01-01
+
 ### Added
 
 - 客户端与 agent 支持能力协商与心跳；配对失败按来源隔离预算，畸形请求按来源令牌桶限流，并新增 `rate_limited` 配对错误。
@@ -96,7 +100,8 @@
 - 修复计划翻页器的 PageDown/VT 按键处理，以及本地同步中类型冲突隔离项的传输调度问题。
 - 修复 Windows 前台 agent 按 Ctrl+C（msvcrt `\x03`）无法退出，以及私有状态二进制写入在 Windows 被追加换行字节的问题。
 
-[Unreleased]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.3...HEAD
+[0.1.0-beta.3]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.2...0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta.1...0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/ProgrammerMAX114514/qfs/compare/0.1.0-beta...0.1.0-beta.1
 [0.1.0-beta]: https://github.com/ProgrammerMAX114514/qfs/releases/tag/0.1.0-beta

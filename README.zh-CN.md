@@ -10,7 +10,7 @@
 
 项目采用 **Apache License 2.0**，全文见 [LICENSE](LICENSE)；版权、AI 辅助生成声明与数据安全提示见 [NOTICE](NOTICE)。
 
-当前版本：**0.1.0-beta.2**（标准版本号 `0.1.0b2`，`qfs --version` 输出 `qfs 0.1.0b2`，Git 仓库内附加短哈希与脏状态）。
+当前版本：**0.1.0-beta.3**（标准版本号 `0.1.0b3`，`qfs --version` 输出 `qfs 0.1.0b3`，Git 仓库内附加短哈希与脏状态）。
 
 ## 环境与安装
 
@@ -52,17 +52,17 @@ uv run python tools/build.py
 
 - **单一版本源**：`src/qfs/__init__.py` 的 `__version__` 是产品版本的唯一事实源；`pyproject.toml` 使用 hatchling 动态读取，不保留静态 `version`。
 - **版本形式与 tag 映射**：源码/包元数据/锁文件使用 PEP 440 规范形式，Git tag 无 `v` 前缀；`0.1.0b0` 对应 `0.1.0-beta`，`0.1.0bN` 对应 `0.1.0-beta.N`，`0.2.0rc1` 对应 `0.2.0-rc.1`，稳定版直接使用 `X.Y.Z`。映射由 `src/qfs/versioning.py` 统一提供。
-- **`qfs --version`**：在 Git 仓库内显示为 `qfs 0.1.0b2 (git <短哈希>)`；有未提交改动时追加 `-dirty` 显示为 `(git <短哈希>-dirty)`。无 `.git` 或 git 不可用时仅显示 `qfs 0.1.0b2`，不受 `--lang` 影响。
+- **`qfs --version`**：在 Git 仓库内显示为 `qfs 0.1.0b3 (git <短哈希>)`；有未提交改动时追加 `-dirty` 显示为 `(git <短哈希>-dirty)`。无 `.git` 或 git 不可用时仅显示 `qfs 0.1.0b3`，不受 `--lang` 影响。
 - **日志与发布说明**：`CHANGELOG.md`（英文）与 `CHANGELOG.zh-CN.md`（中文）遵循 Keep a Changelog 并同步维护 `[Unreleased]`；每个发布版本在 `.github/release-notes/<tag>.md` 与 `<tag>.zh-CN.md` 提供双语发布说明。
 - **规范与流程文档**：分支/提交/版本政策与兼容承诺见 [CONTRIBUTING.md](CONTRIBUTING.md)，逐步发布流程见 [docs/release-checklist.md](docs/release-checklist.md)，受支持版本与漏洞报告边界见 [SECURITY.md](SECURITY.md)，双账号审查流程见 [docs/review-workflow.md](docs/review-workflow.md)，安全态势、部署暴露面与人工核验清单见 [docs/security-posture.md](docs/security-posture.md)，AI 助手协作约定见 [AGENTS.md](AGENTS.md)；当前发布约定为每次行为变更在同一次合并前补齐中英 `[Unreleased]` 条目，发布时才提升版本号。
 - **发布工具**（纯标准库，复用 `qfs.versioning`）：
   ```powershell
   python tools/release.py verify
-  python tools/release.py verify --tag 0.1.0-beta.2
+  python tools/release.py verify --tag 0.1.0-beta.3
   python tools/release.py verify --dist dist\python
   python tools/release.py checksums --dist dist\release --write
-  python tools/release.py prepare 0.1.0-beta.2 --date 2026-12-26
-  python tools/release.py tag 0.1.0-beta.2
+  python tools/release.py prepare 0.1.0-beta.3 --date 2027-01-01
+  python tools/release.py tag 0.1.0-beta.3
   ```
   `verify` 校验版本源、动态配置、双语日志/发布说明、README/SECURITY 一致性，带 `--tag` 时额外校验签名 annotated tag 与干净工作树，带 `--dist` 时校验 wheel/sdist 文件名与内嵌元数据版本；`checksums` 输出、原子写入或校验 `SHA256SUMS.txt`；`prepare` 迁移 `[Unreleased]` 并生成双语发布说明骨架，同时维护末尾 compare 链接；`tag` 检查前置条件后创建签名 annotated tag（不自动提交、不自动 push）。
 - **GitHub Actions**：所有 action 引用固定到完整 commit SHA；工作流默认 `contents: read`，仅 Release 发布 job 拥有 `contents: write`。`.github/workflows/ci.yml` 在 `windows-latest` 上对 `main` 推送与 PR 运行 `release.py verify`、`ruff check src tests tools`、完整 pytest（使用显式 `QFS_TEST_DIR`）、`devtool.py check-text` 与严格提交签名校验（`--crypto --mode pr|main`）：维护者指纹必须命中 base 的 `.github/gpg-allowed-signers`，GitHub web-flow 签名仅允许合并提交或 Dependabot 提交。`.github/workflows/release.yml` 由版本 tag 推送或手动触发，拆分为两个 job：只读 `build` job 用仓库公钥校验签名 tag 与版本文档、运行测试、构建 wheel/sdist（`uv build --no-build-isolation`）与两版 PyInstaller 产物、生成并校验 `SHA256SUMS.txt`、准备发布说明并上传资产/正文工件；最小权限 `publish` job 下载工件、用 `sha256sum` 复核后执行 `gh release create --verify-tag`（tag 含 `-` 时加 `--prerelease`）。`.github/dependabot.yml` 每周按组更新 `github-actions` 与 `uv`。不发布到 PyPI。
@@ -416,7 +416,7 @@ uv run pytest --basetemp=R:\qfs-test-tmp -p no:cacheprovider
 - **只有全部测试通过**（无失败/错误）时，pytest 退出前才会自动递归清理整个测试目录，并在末尾输出清理结果；存在失败、错误、取消或未收集测试时会保留目录与测试文件，并输出保留路径以便排查。
 - 安全校验：测试目录不能是磁盘根目录、当前工作目录或其上级、用户主目录或其上级、普通文件，也不能是符号链接、联接或重解析点；绝对路径的每个已存在祖先都会在 `resolve()` 跟随链接之前用 `lstat` 逐级检查，清理前再次复核父链。已存在的非空目录仅允许只包含 `test_*` 条目（pytest 旧临时目录），否则终止测试以避免误删。
 
-仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、可移植快照编解码与目标端路径规则、终端转义净化与安全渲染、跨 profile/URI/快照/表/规划/Agent 执行的统一相对路径规则、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名定长与仪表盘固定列宽布局、并发手动调整、重传状态提示、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/递归翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及设备身份、私有状态权限/重解析点约束与信任存储、文件身份 TOCTOU 校验（`safeio`，含 Windows 句柄校验、8.3 短路径归一与注入符号链接竞态）、帧/消息分片重组与上限、URI 解析、TLS 1.3 + SPAKE2 一次性配对（含错码、重放、过期、证书不匹配、未受信任客户端、按来源失败预算与畸形请求限流）、能力协商/心跳/连接与重组限额/信任撤销、agent 配置/根目录/审计及审计链校验/轮转/篡改/并发、远端哈希/计划/`--dry-run`/`--use-existing-tables`/权限与规则错误/锁占用，远端实际推送（多文件并发/空文件/目录/覆盖/镜像删除）、冲突隔离与 `--no-quarantine`、不安全障碍拒绝、失败/断线保留执行记录与隔离区、检查点续传偏移、基线过期/计划不匹配/根锁占用、向导远端目标与配对/允许根与权限显示/远端目录浏览/确认执行/权限拒绝/过期基线/恢复/临时退出、离线签名快照导出/验签导入/篡改拒绝/未知设备与过期提示/重复导入/导入区管理/离线规划与规则及角色校验、构建工具路径/命令/清理/安全校验/隔离环境冒烟验证与产物组织、版本与 tag 映射、动态包元数据、`--version` 构建信息、双语更新日志/发布说明/README/SECURITY 一致性守卫、发布工具 `prepare` 迁移与骨架生成/`verify`/签名 tag 前置条件/构建产物元数据与校验和、工具统一入口、演示树场景与安全清理、`devtool` 状态/已合并分支/文本卫生/签名头/allowlist 与 web-flow 策略/临时 GPG 集成/GPG 健康检查、证书有效期与告警、快照严格信任/过期开关、结构化日志/脱敏/健壮性异常收窄、固定种子协议与路径 fuzz 边界、构建锁定与校验和边界、GitHub 工作流与社区配置断言、四语言帮助，服务端目录分页/表快照/规则限额，和测试目录选择、安全校验（含对任意已存在祖先的注入重解析属性、目录符号链接与 Windows 联接检查）、自动清理（含 Windows 只读 Git 对象）与 `tmp_path` 落点等测试（当前 286 项）。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步、真实双机网络传输与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程、断点续传，以及两台设备的本机回环/局域网配对、远端哈希与加密推送同步。
+仓库包含 `tests/` 下的排除、规划、SQLite 角色/缓存、可移植快照编解码与目标端路径规则、终端转义净化与安全渲染、跨 profile/URI/快照/表/规划/Agent 执行的统一相对路径规则、配色、档位控制器与逐级至上限的并发校准、暂停阶段、文件名定长与仪表盘固定列宽布局、并发手动调整、重传状态提示、续传/覆盖安全、确认删除、冲突隔离与 `--no-quarantine` 直接删除、失败跳过删除、语言探测/递归翻译目录完整性与本地化帮助、计划翻页器的换行/滚动状态/缩放锚点/帮助覆盖/`--no-pager`，会话存储/搜索筛选排序/选项模式/重命名，向导 TUI 语言与首页/会话列表/新建/配置冒烟及执行确认/冲突自动启用/不隔离直接删除，以及设备身份、私有状态权限/重解析点约束与信任存储、文件身份 TOCTOU 校验（`safeio`，含 Windows 句柄校验、8.3 短路径归一与注入符号链接竞态）、帧/消息分片重组与上限、URI 解析、TLS 1.3 + SPAKE2 一次性配对（含错码、重放、过期、证书不匹配、未受信任客户端、按来源失败预算与畸形请求限流）、能力协商/心跳/连接与重组限额/信任撤销、agent 配置/根目录/审计及审计链校验/轮转/篡改/并发、远端哈希/计划/`--dry-run`/`--use-existing-tables`/权限与规则错误/锁占用，远端实际推送（多文件并发/空文件/目录/覆盖/镜像删除）、冲突隔离与 `--no-quarantine`、不安全障碍拒绝、失败/断线保留执行记录与隔离区、检查点续传偏移、基线过期/计划不匹配/根锁占用、向导远端目标与配对/允许根与权限显示/远端目录浏览/确认执行/权限拒绝/过期基线/恢复/临时退出、离线签名快照导出/验签导入/篡改拒绝/未知设备与过期提示/重复导入/导入区管理/离线规划与规则及角色校验、构建工具路径/命令/清理/安全校验/隔离环境冒烟验证与产物组织、版本与 tag 映射、动态包元数据、`--version` 构建信息、双语更新日志/发布说明/README/SECURITY 一致性守卫、发布工具 `prepare` 迁移与骨架生成/`verify`/签名 tag 前置条件/构建产物元数据与校验和、工具统一入口、演示树场景与安全清理、`devtool` 状态/已合并分支/文本卫生/签名头/allowlist 与 web-flow 策略/临时 GPG 集成/GPG 健康检查、证书有效期与告警、快照严格信任/过期开关、结构化日志/脱敏/健壮性异常收窄、固定种子协议与路径 fuzz 边界、构建锁定与校验和边界、GitHub 工作流与社区配置断言、四语言帮助，服务端目录分页/表快照/规则限额，和测试目录选择、安全校验（含对任意已存在祖先的注入重解析属性、目录符号链接与 Windows 联接检查）、自动清理（含 Windows 只读 Git 对象）与 `tmp_path` 落点等测试（当前 289 项）。AI 可代跑测试套件并定位修复失败，但性能/磁盘压力基准、真实大文件同步、真实双机网络传输与真实 TTY 交互验收仍由人工执行；提交前仍做 `--help` 启动检查和 Git 签名核验。建议另在临时目录用少量小文件手工验证真实热键、终端缩放、向导全流程、断点续传，以及两台设备的本机回环/局域网配对、远端哈希与加密推送同步。
 
 维护与验收工具集中在 `tools/`（详见 [tools/README.md](tools/README.md)）：既保留 `python tools/<脚本>.py` 的直接调用，也提供统一入口 `python -m tools <build|release|demo|devtool> [参数...]`，并统一退出码约定（0 成功 / 1 检查失败 / 2 参数或确认缺失 / 130 中断）。
 
