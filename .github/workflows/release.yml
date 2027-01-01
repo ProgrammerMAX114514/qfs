@@ -12,17 +12,21 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref_name }}-${{ github.event.inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish
+  build:
+    name: Build release assets
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     env:
       TAG_INPUT: ${{ github.event.inputs.tag }}
       REF_NAME: ${{ github.ref_name }}
@@ -44,7 +48,7 @@ jobs:
           echo "Resolved release tag: $tag"
 
       - name: Check out release tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ steps.meta.outputs.tag }}
           fetch-depth: 0
@@ -52,7 +56,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv and Python 3.15
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.6'
           enable-cache: true
@@ -175,15 +179,61 @@ jobs:
           }
           $out = Join-Path $env:RUNNER_TEMP "release-body.md"
           [System.IO.File]::WriteAllText($out, $body, [System.Text.UTF8Encoding]::new($false))
-          "RELEASE_BODY=$out" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: qfs-release-assets
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload release body
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: qfs-release-body
+          path: ${{ runner.temp }}/release-body.md
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: qfs-release-assets
+          path: release-assets
+
+      - name: Download release body
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: qfs-release-body
+          path: release-body
+
+      - name: Verify downloaded checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          test -f SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: qfs ${{ steps.meta.outputs.tag }}
-          body_path: ${{ env.RELEASE_BODY }}
-          files: dist/release/*
-          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
-          fail_on_unmatched_files: true
-          generate_release_notes: false
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          args=(--verify-tag --title "qfs $TAG" --notes-file release-body/release-body.md)
+          if printf '%s' "$TAG" | grep -q -- '-'; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${args[@]}" release-assets/*

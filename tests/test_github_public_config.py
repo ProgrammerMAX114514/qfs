@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -77,9 +78,9 @@ def test_ci_workflow_contract() -> None:
         "contents: read",
         "name: Verify and test",
         "runs-on: windows-latest",
-        "actions/checkout@v7",
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "fetch-depth: 0",
-        "astral-sh/setup-uv@v10.4.2",
+        "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
         "version: '0.13.6'",
         "uv python install 3.15",
         "uv sync --frozen --all-groups --python 3.15",
@@ -133,13 +134,15 @@ def test_release_workflow_contract() -> None:
         "'[0-9]*'",
         "workflow_dispatch:",
         "inputs:",
-        "contents: write",
-        "name: Build and publish",
+        "permissions:",
+        "name: Build release assets",
+        "name: Publish GitHub Release",
+        "needs: build",
         "runs-on: windows-latest",
-        "actions/checkout@v7",
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "ref: refs/tags/${{ steps.meta.outputs.tag }}",
         "fetch-tags: true",
-        "astral-sh/setup-uv@v10.4.2",
+        "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
         "uv python install 3.15",
         "uv sync --frozen --all-groups --python 3.15",
         ".github/gpg-public-key.asc",
@@ -156,19 +159,49 @@ def test_release_workflow_contract() -> None:
         'Copy-Item "dist/python/qfs-*.tar.gz" $release -Force',
         "tools/release.py checksums --dist dist/release --write",
         "tools/release.py checksums --dist dist/release --check",
+        "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+        "actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53",
+        "if-no-files-found: error",
+        "sha256sum -c SHA256SUMS.txt",
+        "gh release create",
+        "--verify-tag",
+        "--prerelease",
         ".github/release-notes",
         "**Full Changelog**",
         "https://github.com/${{ github.repository }}/compare/",
-        "softprops/action-gh-release@v3",
-        "prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}",
-        "fail_on_unmatched_files: true",
-        "body_path: ${{ env.RELEASE_BODY }}",
+        "release-body/release-body.md",
     ):
         assert needle in text, needle
+    assert text.startswith("name: Release\n")
+    top_level = text.split("\njobs:", 1)[0]
+    assert "permissions:\n  contents: read" in top_level
+    assert "contents: write" not in top_level
+    assert text.count("contents: write") == 1
+    assert text.count("contents: read") >= 2
+    assert "softprops/action-gh-release" not in text
     assert "cygpath -w" not in text
     assert 'Copy-Item "dist/python/*"' not in text
     assert "pypi" not in text.lower()
     assert "twine" not in text.lower()
+
+
+def test_workflows_pin_full_action_shas_and_dependabot_configured() -> None:
+    for workflow in ("ci.yml", "release.yml"):
+        text = _read(f".github/workflows/{workflow}")
+        refs = re.findall(r"uses:\s*([^\s#]+)", text)
+        assert refs
+        for ref in refs:
+            assert re.fullmatch(
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}", ref
+            ), (workflow, ref)
+    dependabot = _read(".github/dependabot.yml")
+    assert "version: 2" in dependabot
+    assert 'package-ecosystem: "github-actions"' in dependabot
+    assert 'package-ecosystem: "uv"' in dependabot
+    assert dependabot.count('directory: "/"') == 2
+    assert dependabot.count('interval: "weekly"') == 2
+    assert dependabot.count("open-pull-requests-limit: 5") == 2
+    assert dependabot.count("groups:") == 2
 
 
 def test_public_documents_and_metadata() -> None:
