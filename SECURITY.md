@@ -4,7 +4,8 @@
 
 | Release line | Canonical version | Status |
 | --- | --- | --- |
-| `0.1.0-beta.2` | `0.1.0b2` | Current release line; receives security fixes |
+| `0.1.0-beta.3` | `0.1.0b3` | Current release line; receives security fixes |
+| `0.1.0-beta.2` | `0.1.0b2` | Superseded by `0.1.0-beta.3`; reference only |
 | `0.1.0-beta.1` | `0.1.0b1` | Superseded by `0.1.0-beta.2`; reference only |
 | `0.1.0-beta` | `0.1.0b0` | Historical reference only |
 
@@ -41,7 +42,8 @@ Please include: affected version (`qfs --version` output), reproduction steps or
 
 | 版本线 | 标准版本号 | 状态 |
 | --- | --- | --- |
-| `0.1.0-beta.2` | `0.1.0b2` | 当前版本线，接收安全修复 |
+| `0.1.0-beta.3` | `0.1.0b3` | 当前版本线，接收安全修复 |
+| `0.1.0-beta.2` | `0.1.0b2` | 已被 `0.1.0-beta.3` 取代，仅参考 |
 | `0.1.0-beta.1` | `0.1.0b1` | 已被 `0.1.0-beta.2` 取代，仅参考 |
 | `0.1.0-beta` | `0.1.0b0` | 仅历史参考 |
 
