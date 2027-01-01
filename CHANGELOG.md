@@ -6,7 +6,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- Updated the release workflow's artifact actions to SHA-pinned `actions/upload-artifact` v7.0.2 and `actions/download-artifact` v8.0.2, with matching workflow contract tests and documentation.
 
 ## [0.1.0-beta.3] - 2027-01-01
 

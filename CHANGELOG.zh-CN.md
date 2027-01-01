@@ -6,7 +6,9 @@
 
 ## [Unreleased]
 
-暂无。
+### Changed
+
+- 发布工作流的产物行动作更新为固定完整 SHA 的 `actions/upload-artifact` v7.0.2 与 `actions/download-artifact` v8.0.2，并同步工作流契约测试与文档。
 
 ## [0.1.0-beta.3] - 2027-01-01
 
