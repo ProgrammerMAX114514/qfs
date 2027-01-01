@@ -252,3 +252,19 @@ def test_agent_startup_and_first_session_warn_near_expiry(
         )
         assert code == 0, second_err
         assert "即将到期" not in second_err
+
+
+def test_client_expiry_warning_deduplicates_per_certificate(capsys) -> None:
+    from qfs.net import client as client_module
+
+    client_module._WARNED_EXPIRY.clear()
+    try:
+        client_module._warn_expiry_once("local:device-a", "warning day 1")
+        client_module._warn_expiry_once("local:device-a", "warning day 2")
+        client_module._warn_expiry_once("local:device-a", None)
+        client_module._warn_expiry_once("peer:device-b", "warning day 1")
+    finally:
+        client_module._WARNED_EXPIRY.clear()
+    err = capsys.readouterr().err
+    assert err.count("warning day 1") == 2
+    assert "warning day 2" not in err

@@ -70,10 +70,10 @@ DIR_LIST_PAGE_LIMIT = 1000
 _WARNED_EXPIRY: set[str] = set()
 
 
-def _warn_expiry_once(message: str | None) -> None:
-    if not message or message in _WARNED_EXPIRY:
+def _warn_expiry_once(key: str, message: str | None) -> None:
+    if not message or key in _WARNED_EXPIRY:
         return
-    _WARNED_EXPIRY.add(message)
+    _WARNED_EXPIRY.add(key)
     print(message, file=sys.stderr, flush=True)
 
 
@@ -144,13 +144,15 @@ class RemoteSession:
             device_id=self.identity.device_id,
         )
         _warn_expiry_once(
+            f"local:{self.identity.device_id}",
             certificate_expiry_warning(
                 self.identity.certificate,
                 device_id=self.identity.device_id,
-            )
+            ),
         )
         _warn_expiry_once(
-            cert_pem_expiry_warning(peer.cert_pem, device_id=peer.id)
+            f"peer:{peer.id}",
+            cert_pem_expiry_warning(peer.cert_pem, device_id=peer.id),
         )
         self.dispatcher = Dispatcher(self.transport, limits=self.limits)
         if negotiate:

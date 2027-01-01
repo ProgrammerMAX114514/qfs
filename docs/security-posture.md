@@ -71,11 +71,11 @@ gh api repos/ProgrammerMAX114514/qfs/actions/workflows --jq '.workflows[] | {nam
 
 ## 4. 数据与凭据生命周期
 
-- **设备证书**：新生成 Ed25519 自签证书默认有效期 730 天（`QFS_IDENTITY_VALIDITY_DAYS` 或 `validity_days` API 可配置 1–3650 天）；旧 10 年证书继续接受；不会自动轮换既有身份。剩余 ≤30 天在 Agent 启动、`qfs peer list`、`qfs agent peer list` 以及首次客户端会话（每进程一次）告警，过期设备证书在认证/配对/快照验签时被拒绝。轮换身份需重新配对。
+- **设备证书**：新生成 Ed25519 自签证书默认有效期 730 天（`QFS_IDENTITY_VALIDITY_DAYS` 或 `validity_days` API 可配置 1–3650 天）；旧 10 年证书继续接受；不会自动轮换既有身份。剩余 ≤30 天在 Agent 启动、`qfs peer list`、`qfs agent peer list` 以及首次客户端会话（每进程每证书一次）告警，过期设备证书在认证/配对/快照验签时被拒绝。轮换身份需重新配对。
 - **快照**：`.qfsnap` 只签名完整性与来源，**不加密文件名或路径**；`qfs plan` 与 `qfs snapshot import` 提供 `--require-trusted-snapshot`（实时按本机身份 + `PeerStore` 重算可信，状态损坏/不可读 fail-closed）与 `--reject-expired-snapshot`（按当前时钟拒绝过期）；默认仍只警告。导入区不覆盖角色表，不自动清理过期快照。
 - **哈希表缓存指纹**：`hashes-*.sqlite3` schema v2 记录 `ctime_ns`/`file_id`；缓存命中要求 `kind/size/mtime_ns/ctime_ns` 与 `file_id`（双方均有值时）一致，降低仅靠时间戳/大小被绕过的风险；v1 表在 `hash`/默认 `sync` 时自动重建，其他读取返回重建提示；`portable` 快照不携带新字段。
 - **私有状态与文件身份**：状态目录/文件权限 fail-closed（POSIX `0700/0600`、Windows `icacls`、卷 ACL 不支持即拒绝）；Windows 目标与已存在祖先的链接/重解析点拒绝；文件读写经句柄最终路径归一（含 8.3 短路径）与父链 dev/ino 复核，防 TOCTOU。
-- **结构化日志（可选）**：默认完全关闭（不产生 stderr/文件）。通过 `QFS_LOG_LEVEL`（`debug/info/warning/error/critical` 或 `off`）与 `QFS_LOG_FILE` 启用；`QFS_LOG_MAX_BYTES` 控制轮转阈值（默认 10 MiB，轮转为 `.1`）。JSON 行包含时间、级别、组件、事件、关联 ID 与异常类型/净化消息；路径字段及文本中的绝对路径经 SHA-256 截短，密钥/证书 PEM/配对码/令牌/载荷等敏感字段替换为 `[REDACTED]`，字节字段只记录长度。日志文件创建为 `0600`（Windows 私有 ACL）；写入/轮转/权限失败仅向 stderr 告警一次并自动禁用，不阻塞主流程。无文件而显式开启时输出 JSON 行到 stderr。
+- **结构化日志（可选）**：默认完全关闭（不产生 stderr/文件）。通过 `QFS_LOG_LEVEL`（`debug/info/warning/error/critical` 或 `off`）与 `QFS_LOG_FILE` 启用；`QFS_LOG_MAX_BYTES` 控制轮转阈值（默认 10 MiB，轮转为 `.1`）。JSON 行包含时间、级别、组件、事件、关联 ID 与异常类型/净化消息；路径字段及文本中的绝对路径经 SHA-256 截短，密钥/证书 PEM/配对码/令牌/载荷等敏感字段替换为 `[REDACTED]`，字节字段只记录长度。日志文件创建为 `0600`（Windows 私有 ACL），轮转后新建的活跃文件在写入前重新收紧权限；写入/轮转/权限失败仅向 stderr 告警一次并自动禁用，不阻塞主流程。无文件而显式开启时输出 JSON 行到 stderr。
 
 ## 5. 人工/平台核验清单
 

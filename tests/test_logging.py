@@ -205,15 +205,29 @@ def test_environment_configuration_and_stderr_mode(
 def test_rotation_and_private_permissions(
     tmp_path, monkeypatch, capsys
 ) -> None:
+    calls: list[Path] = []
+    if os.name == "nt":
+        import qfs.net.identity as identity_module
+
+        def fake_restrict(path, *, directory):
+            target = Path(path)
+            assert directory is False
+            # New or rotated active files are restricted before any content.
+            assert not target.exists() or target.stat().st_size == 0
+            calls.append(target)
+
+        monkeypatch.setattr(
+            identity_module, "restrict_private", fake_restrict
+        )
     log_file = tmp_path / "rotating.jsonl"
-    configure_logging("info", file=log_file, max_bytes=600)
-    for index in range(6):
+    configure_logging("info", file=log_file, max_bytes=400)
+    for index in range(12):
         log_event(
             "info",
             "test.rotate",
             "rotate.event",
             index=index,
-            padding="x" * 60,
+            padding="x" * 80,
         )
     rotated = tmp_path / "rotating.jsonl.1"
     assert rotated.exists()
@@ -222,30 +236,19 @@ def test_rotation_and_private_permissions(
     current = _json_lines(log_file)
     assert first and current
     assert all(item["component"] == "test.rotate" for item in first + current)
-    assert current[-1]["index"] == 5
+    assert current[-1]["index"] == 11
     assert max(item["index"] for item in first) < min(
         item["index"] for item in current
     )
-    assert rotated.stat().st_size <= 600
-    assert log_file.stat().st_size <= 600
+    assert rotated.stat().st_size <= 400
+    assert log_file.stat().st_size <= 400
     if os.name != "nt":
         assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
         assert stat.S_IMODE(rotated.stat().st_mode) == 0o600
     else:
-
-        import qfs.net.identity as identity_module
-
-        calls: list[Path] = []
-        monkeypatch.setattr(
-            identity_module,
-            "restrict_private",
-            lambda path, *, directory: calls.append(Path(path)),
-        )
-        second = tmp_path / "private.jsonl"
-        configure_logging("info", file=second)
-        log_event("info", "test.private", "first")
-        log_event("info", "test.private", "second")
-        assert calls and calls[0] == second
+        # Initial creation plus every rotation must re-apply private ACLs.
+        assert len(calls) >= 3
+        assert set(calls) == {log_file}
     assert capsys.readouterr().err == ""
 
 
