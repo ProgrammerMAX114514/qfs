@@ -211,7 +211,9 @@ def windows_long_path(path: Path) -> str:
     ``GetLongPathNameW`` expands 8.3 short-name components (for example
     ``PROGRA~1``) to their long names but leaves junctions and other reparse
     points in place, so a path that traverses a reparse point still differs
-    from the opened handle's final path.
+    from the opened handle's final path. The path must exist: a missing path
+    raises :class:`FileNotFoundError`, and other normalization failures raise
+    :class:`OSError`.
     """
     raw = os.path.abspath(os.fspath(path))
     if raw.startswith("\\\\?\\UNC\\"):
@@ -224,7 +226,10 @@ def windows_long_path(path: Path) -> str:
         ctypes.c_wchar_p(raw), buffer, len(buffer)
     )
     if length == 0 or length >= len(buffer):
-        raise PermissionError("expected path could not be normalized")
+        error = ctypes.get_last_error()
+        if length == 0 and error in (2, 3):  # ERROR_FILE/PATH_NOT_FOUND
+            raise FileNotFoundError(error, "expected path does not exist", raw)
+        raise OSError(error, f"expected path could not be normalized: {raw}")
     return os.path.normcase(os.path.normpath(buffer.value))
 
 

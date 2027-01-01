@@ -30,7 +30,7 @@
 - 私有状态按失败关闭处理：Windows 上状态目录与身份目录拒绝目标自身或任意已存在祖先的重解析点，拒绝不支持持久 ACL 的卷，`icacls` 失败会报错，私有文件通过校验后的句柄读取；POSIX 保留最终组件的 `O_NOFOLLOW` 检查，并允许 `/tmp` 等系统父级符号链接。
 - 文件读写打开时校验身份：哈希、本地传输与远端上传均从校验后的描述符读取（POSIX `openat`/`O_NOFOLLOW`，Windows 句柄最终路径与属性校验），落盘提交前复核父链与父目录身份，目录创建、隔离移动与删除前先复核父链。
 - agent 审计日志采用 HMAC-SHA256 链、签名 head、私有密钥文件、跨进程锁、完整写循环、带校验的轮转与 legacy 锚点，以及锁内尾行恢复；`exec_begin` 在清理前写入，收尾前预写 `exec_finish` 后才执行表更新、删除、隔离区清理与记录移除，审计失败会保留状态。
-- 远端目录列表、快照与规则均设上限：目录列表使用有界堆扫描与游标分页（旧式全量客户端上限 10000 条），过大的表快照在导出前被拒绝，规则最多 512 条、每条 1024 字符、总计 65536 个 UTF-8 字节；审计记录写入前校验目标别名与子路径。
+- 远端目录列表、快照与规则均设上限：目录列表使用有界内存堆扫描（仍完整遍历目录一次）与游标分页（旧式全量客户端上限 10000 条），过大的表快照在导出前被拒绝，规则最多 512 条、每条 1024 字符、总计 65536 个 UTF-8 字节；审计记录写入前校验目标别名与子路径。
 
 - 构建与发布供应链固定且隔离：`build-system.requires` 与 build 依赖组同时固定 `hatchling==1.33.0`，`tools/build.py` 通过 `UV_PROJECT_ENVIRONMENT` 与 `uv sync --frozen --no-dev --group build` 使用锁定环境，`uv build --no-build-isolation` 构建发行包，校验和校验仅允许顶层普通发布文件（拒绝额外文件、目录、链接、重复或嵌套清单条目），Release 拆分为只读构建 job 与最小权限 `contents: write` 发布 job（`gh release create --verify-tag`），所有 GitHub Actions 固定完整 SHA。
 - server、execution、audit、identity、pairing、client dispatcher、execution client、hashing 与 remote sync 中的高风险宽泛异常已收窄或记录上下文；不再吞掉 `BaseException`，意外异常会传播，同时保留用户可见边界。

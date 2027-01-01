@@ -405,17 +405,24 @@ def _secure_log_file(path: Path) -> None:
         _SECURED_PATHS.add(key)
 
 
-def _rotate_if_needed(path: Path, line_length: int) -> None:
+def _rotate_if_needed(path: Path, line_length: int) -> bool:
     try:
         size = path.stat().st_size
     except FileNotFoundError:
-        return
+        return False
     except OSError:
-        return
+        return False
     if size <= 0 or size + line_length <= _MAX_BYTES:
-        return
+        return False
     rotated = path.with_name(path.name + ".1")
     os.replace(path, rotated)
+    return True
+
+
+def _forget_secured_path(path: Path) -> None:
+    """Drop the cached permission state after the active file was replaced."""
+    with _CONFIG_LOCK:
+        _SECURED_PATHS.discard(str(path))
 
 
 def _handle_write_failure(exc: BaseException) -> None:
@@ -449,12 +456,18 @@ def _write_line(line: bytes) -> None:
                 sys.stderr.flush()
                 return
             path = _LOG_FILE
-            _rotate_if_needed(path, len(line) + 1)
+            if _rotate_if_needed(path, len(line) + 1):
+                # os.replace created a new active file at ``path``; restrict
+                # its permissions again instead of reusing the cached state.
+                _forget_secured_path(path)
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
             if hasattr(os, "O_BINARY"):
                 flags |= os.O_BINARY
             fd = os.open(path, flags, 0o600)
             try:
+                # Apply private permissions before any log content is written
+                # so a newly created or rotated file is never left readable.
+                _secure_log_file(path)
                 view = memoryview(line + b"\n")
                 offset = 0
                 while offset < len(view):
@@ -464,7 +477,6 @@ def _write_line(line: bytes) -> None:
                     offset += written
             finally:
                 os.close(fd)
-            _secure_log_file(path)
         except Exception as exc:  # noqa: BLE001
             _handle_write_failure(exc)
 

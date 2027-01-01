@@ -103,7 +103,11 @@ def test_registry_normalizes_mapped_ipv6_and_counts() -> None:
     second = registry.admit(object(), "10.0.0.2")
     assert second is not None
     assert registry.admit(object(), "10.0.0.3") is None
+    assert registry.set_client_id(first, "device-1") is True
+    assert first.client_id == "device-1"
     registry.remove(first)
+    assert registry.set_client_id(first, "device-2") is False
+    assert first.client_id == "device-1"
     registry.remove(second)
     assert registry.count() == 0
 

@@ -69,7 +69,10 @@ def _restrict_windows(path: Path, *, directory: bool) -> None:
     backend = safeio.get_permission_backend()
     if not backend.volume_supports_acls(path):
         raise RemoteError(
-            tr("卷不支持持久 ACL：{path}").format(path=path)
+            tr(
+                "卷不支持持久 ACL：{path}；请将状态目录"
+                "（QFS_AGENT_STATE_DIR / QFS_CLIENT_STATE_DIR）指向 NTFS 等支持持久 ACL 的卷。"
+            ).format(path=path)
         )
     try:
         backend.restrict(path, directory=directory)
@@ -612,8 +615,8 @@ class TrustedClients:
                 return item
         return None
 
-    def snapshot(self) -> TrustSnapshot:
-        """Read the trust store and return a strict SHA-256 snapshot.
+    def snapshot_with_certs(self) -> tuple[TrustSnapshot, tuple[bytes, ...]]:
+        """Read the trust store once and return its snapshot and certificates.
 
         Any unreadable or malformed store fails closed by raising
         RemoteError rather than silently trusting a partial view.
@@ -643,10 +646,20 @@ class TrustedClients:
                     tr("状态文件格式无效：{path}").format(path=self.path)
                 ) from exc
             digest.update(b"\n")
-        return TrustSnapshot(
+        snapshot = TrustSnapshot(
             digest=digest.hexdigest(),
             device_ids=frozenset(device_id for device_id, _ in entries),
         )
+        pems = tuple(cert_pem.encode("ascii") for _id, cert_pem in entries)
+        return snapshot, pems
+
+    def snapshot(self) -> TrustSnapshot:
+        """Read the trust store and return a strict SHA-256 snapshot.
+
+        Any unreadable or malformed store fails closed by raising
+        RemoteError rather than silently trusting a partial view.
+        """
+        return self.snapshot_with_certs()[0]
 
     def verify(self, device_id: str) -> None:
         """Raise RemoteError unless device_id is currently trusted.

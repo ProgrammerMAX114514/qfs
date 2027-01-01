@@ -2523,7 +2523,7 @@ def _load_catalog() -> None:
     _register("无效的远端路径：{uri}", en="Invalid remote path: {uri}", tw="無效的遠端路徑：{uri}", hk="無效的遠端路徑：{uri}")
     _register("无法创建状态目录：{error}", en="Failed to create state directory: {error}", tw="無法建立狀態目錄：{error}", hk="無法建立狀態目錄：{error}")
     _register("无法检查状态目录：{error}", en="Failed to inspect state directory: {error}", tw="無法檢查狀態目錄：{error}", hk="無法檢查狀態目錄：{error}")
-    _register("卷不支持持久 ACL：{path}", en="The volume does not support persistent ACLs: {path}", tw="磁碟區不支援持續 ACL：{path}", hk="磁碟區不支援持續 ACL：{path}")
+    _register("卷不支持持久 ACL：{path}；请将状态目录（QFS_AGENT_STATE_DIR / QFS_CLIENT_STATE_DIR）指向 NTFS 等支持持久 ACL 的卷。", en="The volume does not support persistent ACLs: {path}; point the state directory (QFS_AGENT_STATE_DIR / QFS_CLIENT_STATE_DIR) to a volume that supports persistent ACLs, such as NTFS.", tw="磁碟區不支援持續 ACL：{path}；請將狀態目錄（QFS_AGENT_STATE_DIR / QFS_CLIENT_STATE_DIR）指向 NTFS 等支援持續 ACL 的磁碟區。", hk="磁碟區不支援持續 ACL：{path}；請將狀態目錄（QFS_AGENT_STATE_DIR / QFS_CLIENT_STATE_DIR）指向 NTFS 等支援持續 ACL 的磁碟區。")
     _register("无法设置状态目录私有权限：{error}", en="Failed to restrict state directory permissions: {error}", tw="無法設定狀態目錄私有權限：{error}", hk="無法設定狀態目錄私有權限：{error}")
     _register("无法设置状态文件私有权限：{error}", en="Failed to restrict state file permissions: {error}", tw="無法設定狀態檔案私有權限：{error}", hk="無法設定狀態檔案私有權限：{error}")
     _register("状态文件不是真实普通文件：{path}", en="State file is not a real regular file: {path}", tw="狀態檔案不是真實普通檔案：{path}", hk="狀態檔案不是真實普通檔案：{path}")

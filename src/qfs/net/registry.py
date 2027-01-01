@@ -144,6 +144,14 @@ class ConnectionRegistry:
                 record.stage = stage
                 record.last_activity = self._clock()
 
+    def set_client_id(self, record: Connection, client_id: str) -> bool:
+        with self._lock:
+            if record.closed or self._connections.get(record.conn_id) is not record:
+                return False
+            record.client_id = client_id
+            record.last_activity = self._clock()
+            return True
+
     def set_alpn(
         self, record: Connection, *, pair: bool
     ) -> bool:
