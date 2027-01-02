@@ -6,7 +6,7 @@
 
 1. 确认 `main` 工作树干净，所有计划变更与测试已合并（经 PR 与 `@BuddyPRReviewer` 批准）；如 `docs/security-posture.md` 的人工/平台核验清单有条件执行，先完成并记录结果。
 2. 从 `main` 新建发布分支 `chore/release-<tag>`。
-3. 在 `src/qfs/__init__.py` 将 `__version__` 更新为目标规范版本（如 `0.1.0b2` 或 `0.1.1b0`）；运行 `uv lock` 并确认锁文件一致（无本地版本字段时 `uv lock --check` 应通过）；必要时运行 `uv sync --all-groups` 刷新 editable 元数据。
+3. 在 `src/qfs/__init__.py` 将 `__version__` 更新为目标规范版本（如 `0.1.0b3` 或 `0.1.1b0`）；运行 `uv lock` 并确认锁文件一致（无本地版本字段时 `uv lock --check` 应通过）；必要时运行 `uv sync --all-groups` 刷新 editable 元数据。
 4. 更新 `README.md` 英文版本行（`Current version: **<tag>** (canonical version \`<canonical>\`...)`）、`README.zh-CN.md` 中文版本行（`当前版本：**<tag>**（标准版本号 \`<canonical>\`...）`）与 `SECURITY.md` 受支持版本表（新增当前行，旧行标为已被取代/历史参考）。
 5. 确认 `CHANGELOG.md` / `CHANGELOG.zh-CN.md` 的 `[Unreleased]` 已记录全部变更，分类与条目数量对应；文末 compare 链接定义齐全（`[Unreleased]`、各版本 compare/tag 链接）。
 6. 运行发布准备工具，把 `[Unreleased]` 迁移为新版本节、更新 compare 链接并生成双语发布说明骨架：
@@ -76,7 +76,7 @@
   - `enforce_admins=true`、`restrictions=null`、`required_linear_history=false`、`allow_force_pushes=false`、`allow_deletions=false`、`block_creations=false`、`required_conversation_resolution=false`
 - `@BuddyPRReviewer` 必须以 write 权限接受协作者邀请，CODEOWNERS 审查才生效。
 - CI 的 `Verify and test` 现包含 `ruff check src tests tools` 与严格提交签名校验（base allowlist + web-flow 规则）；所有工作流 action 固定完整 SHA，顶层权限为 `contents: read`。升级 action 时同步更新 workflow 注释、`.github/dependabot.yml` 与 `tests/test_github_public_config.py` 中的固定 SHA 断言。
-- 旧 tag（`0.1.0-beta`、`0.1.0-beta.1`）仅推送 ref，不回填 Release；从其后的新 tag 起由 `release.yml` 自动发布。`0.1.0-beta.2` 为首个由工作流自动发布的版本。
+- 旧 tag（`0.1.0-beta`、`0.1.0-beta.1`）仅推送 ref，不回填 Release；从其后的新 tag 起由 `release.yml` 自动发布。`0.1.0-beta.2` 为首个由工作流自动发布的版本，`0.1.0-beta.3` 已按同一流程发布。
 
 ## 历史注意事项与踩坑记录
 
