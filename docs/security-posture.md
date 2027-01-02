@@ -1,7 +1,7 @@
 # qfs 安全态势与人工核验清单
 
-> 整理日期：2027-01-01。对应基线：`main` `d8430688`（0.1.0b2）之上的安全整改 Phase 1–4 分支；版本号在文档提交时仍为 `0.1.0b2`，发布前按 `docs/release-checklist.md` 升为 `0.1.0b3`。
-> 本文件记录可复核的部署边界、仓库设置证据与必须人工执行的核验项；自动化测试覆盖范围见 `README.md` / `README.zh-CN.md`。
+> 整理日期：2027-01-02（`0.1.0-beta.3` 发布后复核）。当前发布：`0.1.0-beta.3`（标签对象 `e37b7f95` → 合并提交 `84bda6d6`）；复核时 `main` 为 `9ed1c717`（PR #10 升级 artifact actions）。
+> 本文件记录可复核的部署边界、仓库设置证据与必须人工执行的核验项；自动化测试覆盖范围见 `README.md` / `README.zh-CN.md`。`0.1.0-beta.3` 发布时第 5 节人工清单尚未完成，发布后复核结果见对应小节。
 
 ## 1. 监听暴露与网络边界
 
@@ -17,7 +17,7 @@
 
 ## 2. 分支保护与仓库设置证据
 
-**最近一次由 `gh api` 核对：2026-12-26（PR #1–#5 期间沿用；2027-01-01 整理时本机 `gh` 访问存在困难，未重新查询，发布前必须重跑以下命令并记录结果）。**
+**最近一次由 `gh api` 核对：2027-01-02（发布后复核，核对时 `main` = `9ed1c717`；`0.1.0-beta.3` 发布前尚未重查，以下命令应在每次发布前重跑并记录结果）。**
 
 ```bash
 gh api repos/ProgrammerMAX114514/qfs/branches/main/protection
@@ -26,7 +26,7 @@ gh api repos/ProgrammerMAX114514/qfs/collaborators --jq '.[] | {login, permissio
 gh api repos/ProgrammerMAX114514/qfs/actions/workflows --jq '.workflows[] | {name,path,state}'
 ```
 
-预期字段（2026-12-26 核对值）：
+预期字段（2027-01-02 核对值）：
 
 | 项目 | 期望值 |
 | --- | --- |
@@ -45,6 +45,8 @@ gh api repos/ProgrammerMAX114514/qfs/actions/workflows --jq '.workflows[] | {nam
 | 安全设置 | private vulnerability reporting、secret scanning、push protection、Dependabot security updates 开启 |
 
 > 说明：GitHub 分支保护是双层防护的一部分；即使仓库设置被误改，CI 仍会对每个 PR / `main` 推送执行严格的签名、lint 与测试校验。
+
+2027-01-02 发布后复核结果：上述分支保护字段、仓库合并策略（仅 merge commit、关闭 squash/rebase/auto-merge、合并后删除分支）、协作者（`ProgrammerMAX114514` admin、`BuddyPRReviewer` write）、工作流状态（CI/Release active）与安全设置（secret scanning、push protection、Dependabot security updates 启用；`private-vulnerability-reporting` 返回 `{"enabled": true}`，`vulnerability-alerts` 返回 204）均与预期一致。发布 tag `0.1.0-beta.3` 对象 `e37b7f95` 签名验证 `verified=true`，`main` HEAD `9ed1c717` 签名验证 `verified=true`；Release `506037407` 为 prerelease，含 5 个资产（wheel、sdist、single exe、win64 zip、`SHA256SUMS.txt`）。
 
 ## 3. 提交签名、CI 与发布供应链
 
@@ -79,7 +81,7 @@ gh api repos/ProgrammerMAX114514/qfs/actions/workflows --jq '.workflows[] | {nam
 
 ## 5. 人工/平台核验清单
 
-自动测试覆盖确定性代码路径、注入故障、固定种子 fuzz 与临时 GPG/键环；以下项目依赖真实平台或交互，必须在发布前人工核验：
+自动测试覆盖确定性代码路径、注入故障、固定种子 fuzz 与临时 GPG/键环；以下项目依赖真实平台或交互，必须在发布前人工核验。`0.1.0-beta.3` 发布时以下 11 项均未完成；2027-01-02 发布后已补做第 11 项 GitHub 取证，其余 10 项仍待人工核验，完成后请勾选并注明日期与环境。
 
 - [ ] **Windows NTFS ACL**：`qfs agent`/客户端启动后，用 `icacls` 检查状态目录/文件仅当前用户可访问；`qfs agent audit verify` 与正常配对/同步通过。
 - [ ] **Windows 非 NTFS / 非 ACL 卷**：将 `QFS_AGENT_STATE_DIR` / `QFS_CLIENT_STATE_DIR` 指向 FAT32/exFAT 或 subst/映射盘，确认拒绝且错误可操作（提示改到 NTFS）；不得存在静默降级开关。
@@ -91,7 +93,7 @@ gh api repos/ProgrammerMAX114514/qfs/actions/workflows --jq '.workflows[] | {nam
 - [ ] **真实双机大负载**：局域网两台 Windows 设备完成大目录哈希、差异推送、断线续传（检查点 32 MiB）、冲突隔离、镜像删除与撤销即时断开；确认速度/ETA/暂停恢复/重试计数显示正确。
 - [ ] **PyInstaller 产物一致性**：`tools/build.py` 在干净提交上构建，确认单文件版与目录版 `--version`/`--help` 在无 Python 环境输出与源码版本一致，SHA-256 与发布资产一致。
 - [ ] **日志文件权限与故障**：启用 `QFS_LOG_FILE` 后确认文件权限私有、轮转生效、日志不含路径原文/配对码/PEM/载荷；指向不可写路径时仅告警一次且业务继续成功。
-- [ ] **发布前 GitHub 取证**：重跑第 2 节 `gh api` 命令，核对分支保护与仓库设置；确认 CI 的严格签名步骤通过（含 allowlist 提取/引导逻辑）；确认 tag 由独立 keyring 验签、Release 资产经 `SHA256SUMS.txt` 校验后由 `publish` job 发布。
+- [x] **发布前 GitHub 取证**（2027-01-02 发布后补做，`0.1.0-beta.3` 发布前未完成）：重跑第 2 节 `gh api` 命令核对分支保护与仓库设置；确认严格签名步骤通过（含 allowlist 提取/引导逻辑）；确认 tag 由独立 keyring 验签、Release 资产经 `SHA256SUMS.txt` 校验后由 `publish` job 发布。核对结果见第 2 节。
 
 ## 6. 残余风险与边界
 
